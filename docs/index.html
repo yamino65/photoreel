@@ -288,6 +288,44 @@
     pointer-events: none; transition: opacity .3s;
   }
 
+  /* ===== PCの写真・電源（PCのサーバーから開いたときだけ表示） ===== */
+  .btn.pc-pick { flex: 1 1 200px; font-weight: 700; padding: 14px; border-color: var(--accent); color: var(--accent); }
+  .sheet {
+    position: fixed; inset: 0; z-index: 40;
+    background: var(--bg);
+    display: flex; flex-direction: column;
+  }
+  .sheet-head, .sheet-foot {
+    display: flex; align-items: center; gap: 10px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  .sheet-head { padding-top: calc(12px + env(safe-area-inset-top, 0px)); padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .sheet-head h2 { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sheet-body {
+    flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 12px max(16px, env(safe-area-inset-right, 0px)) 16px max(16px, env(safe-area-inset-left, 0px));
+  }
+  .sheet-foot { padding-top: 10px; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
+  .sheet-foot .start { flex: 1; font-size: 16px; padding: 12px; }
+  .folders { display: flex; flex-direction: column; gap: 6px; }
+  .folder {
+    display: flex; align-items: center; gap: 12px; text-align: left; padding: 6px;
+  }
+  .folder img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; background: var(--line); flex: none; }
+  .folder .fname { flex: 1; min-width: 0; word-break: break-all; }
+  .folder .fcount { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .pc-grid .thumb { padding: 0; border: 2px solid transparent; }
+  .pc-grid .thumb[aria-pressed="true"] { border-color: var(--accent); }
+  .pc-grid .thumb[aria-pressed="true"]::after {
+    content: "✓"; position: absolute; top: 4px; right: 4px;
+    width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 700;
+  }
+  .sheet-msg { color: var(--muted); text-align: center; margin: 32px 0; }
+  .power-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  .danger-btn { border-color: var(--danger); color: var(--danger); font-weight: 700; }
+
   @media (prefers-reduced-motion: reduce) {
     .layer { transition: none; }
     .layer.kb { animation: none; }
@@ -311,6 +349,7 @@
         <span id="pickLabel">＋ 写真ライブラリから選ぶ</span>
         <input id="fileInput" type="file" accept="image/*" multiple>
       </label>
+      <button id="pcPickBtn" class="btn pc-pick" type="button" hidden>＋ PCの写真から選ぶ</button>
       <button id="clearBtn" class="ghost" type="button" hidden>すべて外す</button>
     </div>
     <p class="hint" style="margin:0">選ぶ画面の「アルバム」タブで、アルバムごとに写真を開けます。</p>
@@ -387,10 +426,33 @@
     </div>
     <p class="hint" id="vmodeHint" style="margin:0" hidden>動画モードは試作中です。スライドショーを動画に書き出してから、iPhoneの動画プレーヤーで全画面再生します。写真が多いと書き出しに時間がかかります。</p>
   </section>
+
+  <section aria-labelledby="h-power" id="pcPower" hidden>
+    <h2 id="h-power">PCの電源</h2>
+    <div class="power-row">
+      <button id="shutdownBtn" class="danger-btn" type="button">PCの電源を切る</button>
+      <button id="cancelShutdownBtn" type="button" hidden>電源オフを取り消す</button>
+    </div>
+    <p class="hint" id="powerMsg">押すと、1分後にPCの電源が切れます（それまでは取り消せます）。</p>
+  </section>
 </main>
 
 <div class="start-bar">
   <button id="startBtn" class="start" type="button">▶ 再生する <small id="startInfo"></small></button>
+</div>
+
+<!-- PCの写真を選ぶ画面（フォルダ一覧 → 写真一覧） -->
+<div id="pcSheet" class="sheet" hidden role="dialog" aria-labelledby="pcTitle">
+  <div class="sheet-head">
+    <button id="pcBack" class="ghost" type="button" hidden>← フォルダ</button>
+    <h2 id="pcTitle">PCのフォルダ</h2>
+    <button id="pcClose" type="button">閉じる</button>
+  </div>
+  <div class="sheet-body" id="pcBody"></div>
+  <div class="sheet-foot" id="pcFoot" hidden>
+    <button id="pcAll" type="button">すべて選ぶ</button>
+    <button id="pcAdd" class="start" type="button" disabled>追加する</button>
+  </div>
 </div>
 
 <!-- 再生画面 -->
@@ -1017,6 +1079,141 @@
     else if (e.key === " ") { e.preventDefault(); playBtn.click(); }
     else if (e.key === "Escape") stop();
   });
+
+  // ===== PCの写真・電源（PCのサーバーから開いたときだけ使う） =====
+  // PCのサーバーはページに PHOTOREEL_PC の印を付けて配る。写真や電源の操作には、URLに付いた鍵（?key=…）を添える
+  const PC = window.PHOTOREEL_PC === true;
+  const pcKey = new URLSearchParams(location.search).get("key") || "";
+  const pcUrl = (path, params = {}) => path + "?" + new URLSearchParams({ ...params, key: pcKey });
+  async function pcApi(path, params, opts) {
+    const r = await fetch(pcUrl(path, params), opts);
+    if (r.status === 403) throw new Error("鍵が違います。PCに表示されたURL（鍵付き）から開き直してください");
+    if (!r.ok) throw new Error(`PCとの通信に失敗しました（${r.status}）`);
+    return r.json();
+  }
+  const pcSheet = $("pcSheet"), pcBody = $("pcBody"), pcTitle = $("pcTitle"), pcBack = $("pcBack");
+  const pcFoot = $("pcFoot"), pcAll = $("pcAll"), pcAdd = $("pcAdd");
+  let pcImages = [], pcSelected = new Set();
+
+  function pcMessage(msg) { pcBody.innerHTML = ""; const p = document.createElement("p"); p.className = "sheet-msg"; p.textContent = msg; pcBody.appendChild(p); }
+
+  // フォルダ一覧（新しい順）
+  async function pcShowFolders() {
+    pcTitle.textContent = "PCのフォルダ";
+    pcBack.hidden = true; pcFoot.hidden = true;
+    pcMessage("読み込んでいます…");
+    try {
+      const folders = await pcApi("/api/folders");
+      pcBody.innerHTML = "";
+      if (!folders.length) return pcMessage("写真の入ったフォルダがありません");
+      const list = document.createElement("div");
+      list.className = "folders";
+      folders.forEach((f) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "folder";
+        const img = document.createElement("img");
+        img.loading = "lazy"; img.alt = ""; img.src = pcUrl("/img", { p: f.cover, w: 300 });
+        const name = document.createElement("span");
+        name.className = "fname"; name.textContent = f.path || "（いちばん上のフォルダ）";
+        const count = document.createElement("span");
+        count.className = "fcount"; count.textContent = `${f.count}枚`;
+        b.append(img, name, count);
+        b.addEventListener("click", () => pcShowImages(f.path));
+        list.appendChild(b);
+      });
+      pcBody.appendChild(list);
+    } catch (e) { pcMessage(e.message); }
+  }
+
+  // フォルダの中の写真一覧。タップで選ぶ／外す
+  async function pcShowImages(dir) {
+    pcTitle.textContent = dir || "（いちばん上のフォルダ）";
+    pcBack.hidden = false; pcFoot.hidden = false;
+    pcSelected = new Set();
+    syncPcFoot();
+    pcMessage("読み込んでいます…");
+    try {
+      pcImages = await pcApi("/api/images", { dir });
+      pcBody.innerHTML = "";
+      const g = document.createElement("div");
+      g.className = "grid pc-grid";
+      pcImages.forEach((im, i) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "thumb";
+        b.setAttribute("aria-pressed", "false");
+        b.setAttribute("aria-label", `写真 ${i + 1}`);
+        const img = document.createElement("img");
+        img.loading = "lazy"; img.alt = ""; img.src = pcUrl("/img", { p: im.path, w: 300 });
+        b.appendChild(img);
+        b.addEventListener("click", () => {
+          const on = !pcSelected.has(im.path);
+          on ? pcSelected.add(im.path) : pcSelected.delete(im.path);
+          b.setAttribute("aria-pressed", String(on));
+          syncPcFoot();
+        });
+        g.appendChild(b);
+      });
+      pcBody.appendChild(g);
+      pcBody.scrollTop = 0;
+    } catch (e) { pcMessage(e.message); }
+  }
+
+  function syncPcFoot() {
+    const n = pcSelected.size;
+    pcAdd.disabled = n === 0;
+    pcAdd.textContent = n ? `${n}枚を追加する` : "写真をタップして選ぶ";
+    pcAll.textContent = n && n === pcImages.length ? "選ぶのをやめる" : "すべて選ぶ";
+  }
+  pcAll.addEventListener("click", () => {
+    const all = pcSelected.size !== pcImages.length;
+    pcSelected = new Set(all ? pcImages.map((im) => im.path) : []);
+    pcBody.querySelectorAll(".pc-grid .thumb").forEach((b) => b.setAttribute("aria-pressed", String(all)));
+    syncPcFoot();
+  });
+  // 選んだ写真をフォルダ内の並び順で追加する。表示用はPCで縮小したもの（長い辺2048px）を使う
+  pcAdd.addEventListener("click", () => {
+    const picked = pcImages.filter((im) => pcSelected.has(im.path));
+    if (!picked.length) return;
+    if (usingSamples) { revokeAll(); items = []; usingSamples = false; }
+    picked.forEach((im) => items.push({ url: pcUrl("/img", { p: im.path, w: 2048 }), thumb: pcUrl("/img", { p: im.path, w: 300 }), sample: false }));
+    renderGrid();
+    closePcSheet();
+  });
+
+  function closePcSheet() {
+    pcSheet.hidden = true;
+    document.body.style.overflow = "";
+  }
+  $("pcPickBtn").addEventListener("click", () => {
+    pcSheet.hidden = false;
+    document.body.style.overflow = "hidden";
+    pcShowFolders();
+  });
+  pcBack.addEventListener("click", pcShowFolders);
+  $("pcClose").addEventListener("click", closePcSheet);
+
+  // PCの電源を切る（1分後。それまでは取り消せる）
+  const shutdownBtn = $("shutdownBtn"), cancelShutdownBtn = $("cancelShutdownBtn"), powerMsg = $("powerMsg");
+  shutdownBtn.addEventListener("click", async () => {
+    if (!confirm("PCの電源を切りますか？\n1分後に切れます。保存していない作業は消えます。")) return;
+    try {
+      const r = await pcApi("/api/shutdown", {}, { method: "POST" });
+      powerMsg.textContent = `${r.seconds}秒後にPCの電源が切れます。` + (r.dryRun ? "（試しモードなので実際には切れません）" : "");
+      cancelShutdownBtn.hidden = false;
+    } catch (e) { powerMsg.textContent = e.message; }
+  });
+  cancelShutdownBtn.addEventListener("click", async () => {
+    try {
+      await pcApi("/api/shutdown/cancel", {}, { method: "POST" });
+      powerMsg.textContent = "電源オフを取り消しました。";
+      cancelShutdownBtn.hidden = true;
+    } catch (e) { powerMsg.textContent = e.message; }
+  });
+
+  if (PC) {
+    $("pcPickBtn").hidden = false;
+    $("pcPower").hidden = false;
+  }
 
   // ===== 起動 =====
   loadSettings();
