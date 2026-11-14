@@ -1,11 +1,14 @@
-# PCの写真をiPhoneのフォトリールで見るための、家の中だけで使う小さなサーバー
-#   - フォトリール（docs/index.html）を配る。PCから配るときだけ「PCの写真から選ぶ」「PCの電源を切る」が出る
-#   - 写真フォルダの一覧と、縮小した画像（JPEG）を返す。縮小画像は作ったら保存しておき、次から使い回す
+# PCの写真・動画をiPhoneのフォトリールで見るための、家の中だけで使う小さなサーバー
+#   - フォトリール（docs/index.html）を配る。PCから配るときだけ「PCの写真・動画を見る」「PCの電源を切る」が出る
+#   - 設定した場所（ComfyUIの出力・ビデオ・Eドライブなど）のフォルダを1階層ずつ見せる
+#   - 写真は縮小したJPEGにして返す。縮小画像は作ったら保存しておき、次から使い回す
+#   - 動画はそのまま少しずつ返す（途中から再生できるよう、ファイルの一部分だけ渡す Range に対応）
 #   - iPhoneから頼まれたら、PCの電源を切る（1分の猶予つき。取り消しもできる）
-# 写真や電源の操作は、URLに付けた「鍵」が合っているときだけ受け付ける（同じWi-Fiの他人が使えないように）
+# 写真・動画や電源の操作は、URLに付けた「鍵」が合っているときだけ受け付ける（同じWi-Fiの他人が使えないように）
 #
 # 使い方: python server.py            … 起動（設定ファイルが無ければ鍵を作って保存する）
 #         python server.py --dry-run  … 電源オフを実際には行わない（試すとき用）
+# 見せる場所は %LOCALAPPDATA%\photoreel-pc\config.json の "roots" で変えられる（変えたらサーバーを起動し直す）
 
 import hashlib
 import hmac
@@ -14,6 +17,7 @@ import json
 import os
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -29,10 +33,13 @@ DATA = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "photoreel-pc")  # 設
 CONFIG = os.path.join(DATA, "config.json")
 CACHE = os.path.join(DATA, "cache")
 LOG = os.path.join(DATA, "server.log")
-IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".jfif", ".webp", ".gif", ".bmp")
+# iPhoneのSafariで再生できる動画の形式（mkv や avi は再生できないので見せない）
+VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime"}
 SIZES = (300, 2048)  # 縮小画像の大きさ（長い辺のピクセル数）：一覧用 / スライドショー用
 SHUTDOWN_SEC = 60
 DRY_RUN = "--dry-run" in sys.argv
+HIDDEN = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM  # 隠しファイル・システムファイルの印
 
 os.makedirs(CACHE, exist_ok=True)
 _log_lock = threading.Lock()
@@ -45,10 +52,17 @@ def log(msg):
 
 def load_config():
     """設定を読む。初回は鍵（合言葉）をランダムに作って保存する"""
-    cfg = {"root": r"C:\ComfyUI\output", "port": 8800}
+    cfg = {"port": 8800}
     if os.path.exists(CONFIG):
         with open(CONFIG, encoding="utf-8") as f:
             cfg.update(json.load(f))
+    if "roots" not in cfg:
+        # 見せる場所（最初の画面に並ぶ順）。以前の設定の "root"（1か所だけ）からも引き継ぐ
+        cfg["roots"] = [
+            {"name": "ComfyUI", "path": cfg.pop("root", r"C:\ComfyUI\output")},
+            {"name": "ビデオ", "path": os.path.join(os.path.expanduser("~"), "Videos")},
+            {"name": "Eドライブ", "path": "E:\\"},
+        ]
     if not cfg.get("key"):
         cfg["key"] = secrets.token_urlsafe(12)
     with open(CONFIG, "w", encoding="utf-8") as f:
@@ -69,50 +83,62 @@ def lan_ip():
 
 
 cfg = load_config()
-ROOT = os.path.realpath(cfg["root"])
+ROOTS = [{"name": r["name"], "path": os.path.realpath(r["path"])} for r in cfg["roots"]]
 KEY = cfg["key"]
 
 
-def safe_path(rel):
-    """写真フォルダの外を指すパス（../ など）を受け付けない"""
-    p = os.path.realpath(os.path.join(ROOT, rel or ""))
-    if p != ROOT and not p.startswith(ROOT + os.sep):
-        return None
-    return p
+def safe_path(root, rel):
+    """root 番目の場所の中だけを指すパスにする。外を指すパス（../ など）は受け付けない"""
+    try:
+        base = ROOTS[int(root)]["path"]
+        p = os.path.realpath(os.path.join(base, rel or ""))
+        if os.path.normcase(os.path.commonpath([p, base])) != os.path.normcase(base):
+            return None
+        return p
+    except (ValueError, IndexError):
+        return None  # 番号がおかしい・別のドライブを指している
 
 
 def is_image(name):
     return name.lower().endswith(IMAGE_EXT)
 
 
-def list_folders():
-    """写真が入っているフォルダの一覧（写真が最近増えたものが先）。表紙には最後の写真を使う"""
-    out = []
-    for dirpath, dirnames, filenames in os.walk(ROOT):
-        imgs = sorted(f for f in filenames if is_image(f))
-        if imgs:
-            rel = os.path.relpath(dirpath, ROOT)
-            rel = "" if rel == "." else rel.replace(os.sep, "/")
-            # フォルダの更新時刻は、中のファイルが増えたり消えたりすると新しくなる
-            out.append({"path": rel, "count": len(imgs), "cover": (rel + "/" if rel else "") + imgs[-1],
-                        "mtime": os.stat(dirpath).st_mtime})
-    out.sort(key=lambda x: x["mtime"], reverse=True)
-    for x in out:
-        del x["mtime"]
-    return out
+def video_type(name):
+    return VIDEO_TYPES.get(os.path.splitext(name)[1].lower())
 
 
-def list_images(rel):
-    d = safe_path(rel)
+def list_dir(root, rel):
+    """フォルダの中身：フォルダ（中身が最近変わった順）・動画・写真（名前順）"""
+    d = safe_path(root, rel)
     if not d or not os.path.isdir(d):
         return None
-    names = sorted(f for f in os.listdir(d) if is_image(f))
-    return [{"path": (rel + "/" if rel else "") + n} for n in names]
+    join = lambda n: (rel + "/" if rel else "") + n
+    dirs, images, videos = [], [], []
+    with os.scandir(d) as it:
+        for e in it:
+            try:
+                st = e.stat()
+                if getattr(st, "st_file_attributes", 0) & HIDDEN or e.name.startswith("$"):
+                    continue  # ごみ箱や System Volume Information などは見せない
+                if e.is_dir():
+                    dirs.append({"name": e.name, "path": join(e.name), "mtime": st.st_mtime})
+                elif is_image(e.name):
+                    images.append({"path": join(e.name)})
+                elif video_type(e.name):
+                    videos.append({"path": join(e.name), "name": e.name, "size": st.st_size})
+            except OSError:
+                continue  # 読む権限のないものは飛ばす
+    dirs.sort(key=lambda x: x["mtime"], reverse=True)
+    for x in dirs:
+        del x["mtime"]
+    images.sort(key=lambda x: x["path"])
+    videos.sort(key=lambda x: x["path"])
+    return {"dirs": dirs, "images": images, "videos": videos}
 
 
-def thumb_bytes(rel, size):
+def thumb_bytes(root, rel, size):
     """縮小したJPEGを返す。一度作ったものは保存しておき、元の写真が変わっていなければ使い回す"""
-    p = safe_path(rel)
+    p = safe_path(root, rel)
     if not p or not os.path.isfile(p) or not is_image(p):
         return None
     st = os.stat(p)
@@ -146,6 +172,8 @@ def page_bytes(name):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # 1本のつながりで何枚も受け渡す（サムネイルをたくさん読むときに速い）
+
     def log_message(self, fmt, *args):  # 1リクエストごとの記録は残さない（記録ファイルが膨らむので）
         pass
 
@@ -160,12 +188,50 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, obj, code=200):
         self.send(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8")
 
+    def send_video(self, path, ctype):
+        """動画ファイルを返す。iPhoneは「何バイト目から何バイト目まで」と範囲を指定して少しずつ取りに来る"""
+        size = os.path.getsize(path)
+        start, end, code = 0, size - 1, 200
+        rng = self.headers.get("Range", "")
+        if rng.startswith("bytes="):
+            s, _, e = rng[6:].split(",")[0].strip().partition("-")
+            if s:
+                start, end = int(s), int(e) if e else size - 1
+            else:  # 「最後の◯バイト」という指定
+                start = max(0, size - int(e))
+            end = min(end, size - 1)
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            code = 206
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(1 << 20, left))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
     def authorized(self, q):
         return hmac.compare_digest(q.get("key", [""])[0].encode(), KEY.encode())
 
     def do_GET(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
+        arg = lambda name, default="": q.get(name, [default])[0]
         try:
             # ページやアイコン（秘密の情報は入っていないので鍵なしで配る）
             if u.path in ("/", "/index.html"):
@@ -179,19 +245,25 @@ class Handler(BaseHTTPRequestHandler):
             # ここから先は鍵が必要
             if not self.authorized(q):
                 return self.send_json({"error": "鍵が違います"}, 403)
-            if u.path == "/api/folders":
-                return self.send_json(list_folders())
-            if u.path == "/api/images":
-                r = list_images(q.get("dir", [""])[0])
+            if u.path == "/api/roots":
+                return self.send_json([{"name": r["name"], "ok": os.path.isdir(r["path"])} for r in ROOTS])
+            if u.path == "/api/list":
+                r = list_dir(arg("root", "0"), arg("dir"))
                 return self.send_json(r) if r is not None else self.send_json({"error": "フォルダがありません"}, 404)
             if u.path == "/img":
-                size = int(q.get("w", ["300"])[0])
+                size = int(arg("w", "300"))
                 size = min(SIZES, key=lambda s: abs(s - size))  # 決まった大きさだけ作る（保存する種類を増やさない）
-                data = thumb_bytes(q.get("p", [""])[0], size)
+                data = thumb_bytes(arg("root", "0"), arg("p"), size)
                 return self.send(200, data, "image/jpeg", cache=True) if data else self.send_json({"error": "写真がありません"}, 404)
+            if u.path == "/video":
+                p = safe_path(arg("root", "0"), arg("p"))
+                ctype = p and video_type(p)
+                if not ctype or not os.path.isfile(p):
+                    return self.send_json({"error": "動画がありません"}, 404)
+                return self.send_video(p, ctype)
             self.send_json({"error": "not found"}, 404)
-        except (BrokenPipeError, ConnectionResetError):
-            pass  # iPhone側で読み込みをやめた
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass  # iPhone側で読み込みをやめた（動画の先読みを打ち切ったときなど）
         except Exception as e:
             log(f"エラー {u.path}: {e!r}")
             try:
@@ -225,7 +297,8 @@ def main():
     # iPhoneで開くURLをファイルにも書いておく（IPアドレスが変わったときに確かめられるように）
     with open(os.path.join(DATA, "url.txt"), "w", encoding="utf-8") as f:
         f.write(url + "\n")
-    log(f"起動 {url}  写真フォルダ: {ROOT}" + ("  （電源オフは試しモード）" if DRY_RUN else ""))
+    places = "、".join(f"{r['name']}={r['path']}" for r in ROOTS)
+    log(f"起動 {url}  見せる場所: {places}" + ("  （電源オフは試しモード）" if DRY_RUN else ""))
     print("iPhoneのSafariでこのURLを開いてください:\n  " + url, flush=True)
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 

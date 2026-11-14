@@ -312,10 +312,37 @@
   .folder {
     display: flex; align-items: center; gap: 12px; text-align: left; padding: 6px;
   }
-  .folder img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; background: var(--line); flex: none; }
+  .folder:disabled { opacity: .45; }
+  /* フォルダの形のアイコン（タブ付きの四角） */
+  .ficon {
+    position: relative; width: 30px; height: 22px; margin: 4px 4px 0; flex: none;
+    background: var(--accent); border-radius: 3px 5px 5px 5px; opacity: .85;
+  }
+  .ficon::before {
+    content: ""; position: absolute; left: 0; top: -5px; width: 13px; height: 6px;
+    background: var(--accent); border-radius: 3px 3px 0 0;
+  }
   .folder .fname { flex: 1; min-width: 0; word-break: break-all; }
   .folder .fcount { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .pc-heading { font-size: 14px; color: var(--muted); margin: 18px 0 8px; font-weight: 700; }
   .pc-grid .thumb { padding: 0; border: 2px solid transparent; }
+  .vthumb video { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; pointer-events: none; }
+  .vthumb .vname {
+    position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px;
+    font-size: 10px; line-height: 1.3; color: #fff; text-align: left;
+    background: rgba(0,0,0,.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  /* 再生マーク（三角） */
+  .vthumb::after {
+    content: ""; position: absolute; left: 50%; top: 45%; transform: translate(-35%, -50%);
+    border-style: solid; border-width: 10px 0 10px 16px; border-color: transparent transparent transparent rgba(255,255,255,.9);
+  }
+  .video-view { position: fixed; inset: 0; z-index: 60; background: #000; }
+  .video-view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .video-view .close-btn {
+    position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px));
+    color: #fff;
+  }
   .pc-grid .thumb[aria-pressed="true"] { border-color: var(--accent); }
   .pc-grid .thumb[aria-pressed="true"]::after {
     content: "✓"; position: absolute; top: 4px; right: 4px;
@@ -349,7 +376,7 @@
         <span id="pickLabel">＋ 写真ライブラリから選ぶ</span>
         <input id="fileInput" type="file" accept="image/*" multiple>
       </label>
-      <button id="pcPickBtn" class="btn pc-pick" type="button" hidden>＋ PCの写真から選ぶ</button>
+      <button id="pcPickBtn" class="btn pc-pick" type="button" hidden>＋ PCの写真・動画を見る</button>
       <button id="clearBtn" class="ghost" type="button" hidden>すべて外す</button>
     </div>
     <p class="hint" style="margin:0">選ぶ画面の「アルバム」タブで、アルバムごとに写真を開けます。</p>
@@ -441,18 +468,26 @@
   <button id="startBtn" class="start" type="button">▶ 再生する <small id="startInfo"></small></button>
 </div>
 
-<!-- PCの写真を選ぶ画面（フォルダ一覧 → 写真一覧） -->
+<!-- PCの写真・動画を見る画面（場所 → フォルダを1階層ずつ） -->
 <div id="pcSheet" class="sheet" hidden role="dialog" aria-labelledby="pcTitle">
   <div class="sheet-head">
-    <button id="pcBack" class="ghost" type="button" hidden>← フォルダ</button>
-    <h2 id="pcTitle">PCのフォルダ</h2>
+    <button id="pcBack" class="ghost" type="button" hidden>← 戻る</button>
+    <h2 id="pcTitle">PCの写真・動画</h2>
     <button id="pcClose" type="button">閉じる</button>
   </div>
   <div class="sheet-body" id="pcBody"></div>
   <div class="sheet-foot" id="pcFoot" hidden>
-    <button id="pcAll" type="button">すべて選ぶ</button>
+    <button id="pcAll" type="button">写真をすべて選ぶ</button>
     <button id="pcAdd" class="start" type="button" disabled>追加する</button>
   </div>
+</div>
+
+<!-- PCの動画の再生画面 -->
+<div id="pcVideo" class="video-view" hidden role="dialog" aria-label="動画の再生">
+  <video id="pcVideoEl" controls playsinline></video>
+  <button class="icon-btn close-btn" id="pcVideoClose" type="button" aria-label="動画を閉じる">
+    <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
+  </button>
 </div>
 
 <!-- 再生画面 -->
@@ -1093,67 +1128,119 @@
   }
   const pcSheet = $("pcSheet"), pcBody = $("pcBody"), pcTitle = $("pcTitle"), pcBack = $("pcBack");
   const pcFoot = $("pcFoot"), pcAll = $("pcAll"), pcAdd = $("pcAdd");
+  const pcVideo = $("pcVideo"), pcVideoEl = $("pcVideoEl");
+  let pcRoots = [], pcRoot = -1, pcDir = "";  // いま開いている場所（pcRoot が -1 のときは最初の画面）
   let pcImages = [], pcSelected = new Set();
+  // 動画の小さなプレビューは、画面に見えてから読み込む（一度に何本も読み込まないように）
+  const pcLazy = "IntersectionObserver" in window ? new IntersectionObserver((entries) => entries.forEach((e) => {
+    if (!e.isIntersecting) return;
+    pcLazy.unobserve(e.target);
+    e.target.src = e.target.dataset.src;
+  }), { root: pcBody, rootMargin: "200px" }) : null;
 
   function pcMessage(msg) { pcBody.innerHTML = ""; const p = document.createElement("p"); p.className = "sheet-msg"; p.textContent = msg; pcBody.appendChild(p); }
+  function pcHeading(text) { const h = document.createElement("h3"); h.className = "pc-heading"; h.textContent = text; return h; }
+  function pcFolderButton(name, note, onClick) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "folder";
+    const icon = document.createElement("span");
+    icon.className = "ficon"; icon.setAttribute("aria-hidden", "true");
+    const n = document.createElement("span");
+    n.className = "fname"; n.textContent = name;
+    b.append(icon, n);
+    if (note) { const c = document.createElement("span"); c.className = "fcount"; c.textContent = note; b.append(c); }
+    b.addEventListener("click", onClick);
+    return b;
+  }
 
-  // フォルダ一覧（新しい順）
-  async function pcShowFolders() {
-    pcTitle.textContent = "PCのフォルダ";
+  // 最初の画面：見られる場所（ComfyUI・ビデオ・Eドライブなど）
+  async function pcShowRoots() {
+    pcRoot = -1; pcDir = "";
+    pcTitle.textContent = "PCの写真・動画";
     pcBack.hidden = true; pcFoot.hidden = true;
     pcMessage("読み込んでいます…");
     try {
-      const folders = await pcApi("/api/folders");
+      pcRoots = await pcApi("/api/roots");
       pcBody.innerHTML = "";
-      if (!folders.length) return pcMessage("写真の入ったフォルダがありません");
       const list = document.createElement("div");
       list.className = "folders";
-      folders.forEach((f) => {
-        const b = document.createElement("button");
-        b.type = "button"; b.className = "folder";
-        const img = document.createElement("img");
-        img.loading = "lazy"; img.alt = ""; img.src = pcUrl("/img", { p: f.cover, w: 300 });
-        const name = document.createElement("span");
-        name.className = "fname"; name.textContent = f.path || "（いちばん上のフォルダ）";
-        const count = document.createElement("span");
-        count.className = "fcount"; count.textContent = `${f.count}枚`;
-        b.append(img, name, count);
-        b.addEventListener("click", () => pcShowImages(f.path));
+      pcRoots.forEach((r, i) => {
+        const b = pcFolderButton(r.name, r.ok ? "" : "見つかりません", () => pcOpen(i, ""));
+        b.disabled = !r.ok;
         list.appendChild(b);
       });
       pcBody.appendChild(list);
     } catch (e) { pcMessage(e.message); }
   }
 
-  // フォルダの中の写真一覧。タップで選ぶ／外す
-  async function pcShowImages(dir) {
-    pcTitle.textContent = dir || "（いちばん上のフォルダ）";
-    pcBack.hidden = false; pcFoot.hidden = false;
-    pcSelected = new Set();
-    syncPcFoot();
+  // フォルダの中身を「フォルダ → 動画 → 写真」の順に並べる。写真はタップで選ぶ／外す、動画はタップで再生
+  async function pcOpen(root, dir) {
+    pcRoot = root; pcDir = dir;
+    pcTitle.textContent = pcRoots[root].name + (dir ? " / " + dir : "");
+    pcBack.hidden = false; pcFoot.hidden = true;
+    pcImages = []; pcSelected = new Set();
+    pcLazy?.disconnect();
     pcMessage("読み込んでいます…");
     try {
-      pcImages = await pcApi("/api/images", { dir });
+      const r = await pcApi("/api/list", { root, dir });
+      if (pcRoot !== root || pcDir !== dir) return; // 読み込み中に別の場所へ移動した
       pcBody.innerHTML = "";
-      const g = document.createElement("div");
-      g.className = "grid pc-grid";
-      pcImages.forEach((im, i) => {
-        const b = document.createElement("button");
-        b.type = "button"; b.className = "thumb";
-        b.setAttribute("aria-pressed", "false");
-        b.setAttribute("aria-label", `写真 ${i + 1}`);
-        const img = document.createElement("img");
-        img.loading = "lazy"; img.alt = ""; img.src = pcUrl("/img", { p: im.path, w: 300 });
-        b.appendChild(img);
-        b.addEventListener("click", () => {
-          const on = !pcSelected.has(im.path);
-          on ? pcSelected.add(im.path) : pcSelected.delete(im.path);
-          b.setAttribute("aria-pressed", String(on));
-          syncPcFoot();
+      if (!r.dirs.length && !r.videos.length && !r.images.length) return pcMessage("写真や動画はありません");
+
+      if (r.dirs.length) {
+        const list = document.createElement("div");
+        list.className = "folders";
+        r.dirs.forEach((d) => list.appendChild(pcFolderButton(d.name, "", () => pcOpen(root, d.path))));
+        pcBody.appendChild(list);
+      }
+
+      if (r.videos.length) {
+        pcBody.appendChild(pcHeading(`動画 ${r.videos.length}本`));
+        const g = document.createElement("div");
+        g.className = "grid pc-grid";
+        r.videos.forEach((v) => {
+          const src = pcUrl("/video", { root, p: v.path });
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "thumb vthumb";
+          b.setAttribute("aria-label", `${v.name} を再生`);
+          const el = document.createElement("video");
+          el.muted = true; el.playsInline = true; el.preload = "metadata";
+          el.dataset.src = src + "#t=0.5"; // 0.5秒目の絵をプレビューにする
+          if (pcLazy) pcLazy.observe(el); else el.src = el.dataset.src;
+          const name = document.createElement("span");
+          name.className = "vname"; name.textContent = v.name;
+          b.append(el, name);
+          b.addEventListener("click", () => pcPlay(src));
+          g.appendChild(b);
         });
-        g.appendChild(b);
-      });
-      pcBody.appendChild(g);
+        pcBody.appendChild(g);
+      }
+
+      if (r.images.length) {
+        pcImages = r.images.map((im) => ({ ...im, root }));
+        pcBody.appendChild(pcHeading(`写真 ${r.images.length}枚`));
+        const g = document.createElement("div");
+        g.className = "grid pc-grid";
+        pcImages.forEach((im, i) => {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "thumb pick";
+          b.setAttribute("aria-pressed", "false");
+          b.setAttribute("aria-label", `写真 ${i + 1}`);
+          const img = document.createElement("img");
+          img.loading = "lazy"; img.alt = ""; img.src = pcUrl("/img", { root, p: im.path, w: 300 });
+          b.appendChild(img);
+          b.addEventListener("click", () => {
+            const on = !pcSelected.has(im.path);
+            on ? pcSelected.add(im.path) : pcSelected.delete(im.path);
+            b.setAttribute("aria-pressed", String(on));
+            syncPcFoot();
+          });
+          g.appendChild(b);
+        });
+        pcBody.appendChild(g);
+        pcFoot.hidden = false;
+        syncPcFoot();
+      }
       pcBody.scrollTop = 0;
     } catch (e) { pcMessage(e.message); }
   }
@@ -1161,13 +1248,13 @@
   function syncPcFoot() {
     const n = pcSelected.size;
     pcAdd.disabled = n === 0;
-    pcAdd.textContent = n ? `${n}枚を追加する` : "写真をタップして選ぶ";
-    pcAll.textContent = n && n === pcImages.length ? "選ぶのをやめる" : "すべて選ぶ";
+    pcAdd.textContent = n ? `${n}枚をスライドショーに追加` : "写真をタップして選ぶ";
+    pcAll.textContent = n && n === pcImages.length ? "選ぶのをやめる" : "写真をすべて選ぶ";
   }
   pcAll.addEventListener("click", () => {
     const all = pcSelected.size !== pcImages.length;
     pcSelected = new Set(all ? pcImages.map((im) => im.path) : []);
-    pcBody.querySelectorAll(".pc-grid .thumb").forEach((b) => b.setAttribute("aria-pressed", String(all)));
+    pcBody.querySelectorAll(".pc-grid .pick").forEach((b) => b.setAttribute("aria-pressed", String(all)));
     syncPcFoot();
   });
   // 選んだ写真をフォルダ内の並び順で追加する。表示用はPCで縮小したもの（長い辺2048px）を使う
@@ -1175,21 +1262,45 @@
     const picked = pcImages.filter((im) => pcSelected.has(im.path));
     if (!picked.length) return;
     if (usingSamples) { revokeAll(); items = []; usingSamples = false; }
-    picked.forEach((im) => items.push({ url: pcUrl("/img", { p: im.path, w: 2048 }), thumb: pcUrl("/img", { p: im.path, w: 300 }), sample: false }));
+    picked.forEach((im) => items.push({
+      url: pcUrl("/img", { root: im.root, p: im.path, w: 2048 }),
+      thumb: pcUrl("/img", { root: im.root, p: im.path, w: 300 }),
+      sample: false,
+    }));
     renderGrid();
     closePcSheet();
   });
 
+  // 動画の再生画面（全画面やピクチャ・イン・ピクチャは、動画の操作ボタンから）
+  function pcPlay(src) {
+    pcVideo.hidden = false;
+    pcVideoEl.src = src;
+    pcVideoEl.play().catch(() => {});
+  }
+  function pcStopVideo() {
+    pcVideoEl.pause();
+    pcVideoEl.removeAttribute("src");
+    pcVideoEl.load(); // 読み込み途中の動画の通信も止める
+    pcVideo.hidden = true;
+  }
+  $("pcVideoClose").addEventListener("click", pcStopVideo);
+
   function closePcSheet() {
+    pcLazy?.disconnect();
     pcSheet.hidden = true;
     document.body.style.overflow = "";
   }
   $("pcPickBtn").addEventListener("click", () => {
     pcSheet.hidden = false;
     document.body.style.overflow = "hidden";
-    pcShowFolders();
+    if (pcRoot < 0) pcShowRoots(); else pcOpen(pcRoot, pcDir); // 前に開いていたフォルダがあれば、そこから続ける
   });
-  pcBack.addEventListener("click", pcShowFolders);
+  // 1つ上のフォルダへ。いちばん上なら最初の画面へ
+  pcBack.addEventListener("click", () => {
+    if (pcRoot < 0) return;
+    if (!pcDir) pcShowRoots();
+    else pcOpen(pcRoot, pcDir.includes("/") ? pcDir.slice(0, pcDir.lastIndexOf("/")) : "");
+  });
   $("pcClose").addEventListener("click", closePcSheet);
 
   // PCの電源を切る（1分後。それまでは取り消せる）
