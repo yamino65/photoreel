@@ -212,6 +212,8 @@
   .layer {
     position: absolute; inset: 0; width: 100%; height: 100%; max-width: none;
     object-fit: contain;
+    /* 写真の上下位置（0%=上ぞろえ、50%=まん中、100%=下ぞろえ）。「写真の位置」の設定で変わる */
+    object-position: 50% var(--posy, 50%);
     opacity: 0;
     transition: opacity var(--fade, 800ms) ease;
     will-change: opacity, transform;
@@ -419,6 +421,15 @@
         </select>
       </div>
       <div class="opt">
+        <label for="posSel">写真の位置（たて）</label>
+        <select id="posSel">
+          <option value="50">まん中</option>
+          <option value="65">少し下</option>
+          <option value="80">下寄り</option>
+          <option value="100">いちばん下</option>
+        </select>
+      </div>
+      <div class="opt">
         <label for="transSel">切り替え</label>
         <select id="transSel">
           <option value="fade">フェード</option>
@@ -539,7 +550,7 @@
   const clearBtn = $("clearBtn"), sampleNote = $("sampleNote"), pickLabel = $("pickLabel");
   const chips = $("chips"), secInput = $("secInput");
   const orderSel = $("orderSel"), transSel = $("transSel"), fitSel = $("fitSel"), loopSel = $("loopSel");
-  const fadeSel = $("fadeSel"), vmodeSel = $("vmodeSel"), vmodeHint = $("vmodeHint");
+  const posSel = $("posSel"), fadeSel = $("fadeSel"), vmodeSel = $("vmodeSel"), vmodeHint = $("vmodeHint");
   const fsBtn = $("fsBtn"), vmVideo = $("vmVideo"), vmPanel = $("vmPanel"), vmStatus = $("vmStatus"), vmNote = $("vmNote");
   const startBtn = $("startBtn"), startInfo = $("startInfo");
   const player = $("player"), layers = [$("layerA"), $("layerB")];
@@ -563,10 +574,11 @@
       if (s.order) orderSel.value = s.order;
       if (s.trans) transSel.value = s.trans;
       if (s.fit) fitSel.value = s.fit;
+      posSel.value = s.pos || "65"; // まだ選んだことがなければ「少し下」
       if (s.loop) loopSel.value = s.loop;
       if (s.vmode) vmodeSel.value = s.vmode;
       fadeSel.value = s.fade || "2";
-    } catch (e) { fadeSel.value = "2"; /* 保存できない環境では初期値のまま */ }
+    } catch (e) { fadeSel.value = "2"; posSel.value = "65"; /* 保存できない環境では初期値のまま */ }
     syncFadeSel();
     vmodeHint.hidden = vmodeSel.value !== "video";
   }
@@ -574,7 +586,7 @@
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({
         sec: secInput.value, order: orderSel.value, trans: transSel.value,
-        fit: fitSel.value, loop: loopSel.value, fade: fadeSel.value, vmode: vmodeSel.value,
+        fit: fitSel.value, pos: posSel.value, loop: loopSel.value, fade: fadeSel.value, vmode: vmodeSel.value,
       }));
     } catch (e) { /* 無視 */ }
   }
@@ -612,7 +624,7 @@
   secInput.addEventListener("input", () => { syncChips(); saveSettings(); });
   secInput.addEventListener("change", () => { secInput.value = getSec(); syncChips(); });
   vmodeSel.addEventListener("change", () => { vmodeHint.hidden = vmodeSel.value !== "video"; });
-  [orderSel, transSel, fitSel, loopSel, fadeSel, vmodeSel].forEach((el) => el.addEventListener("change", saveSettings));
+  [orderSel, transSel, fitSel, posSel, loopSel, fadeSel, vmodeSel].forEach((el) => el.addEventListener("change", saveSettings));
 
   // ===== サンプル画像を canvas で作る =====
   const SAMPLES = [
@@ -765,6 +777,7 @@
     pos = 0; elapsed = 0; finished = false;
     player.classList.toggle("fit-cover", fitSel.value === "cover");
     player.classList.toggle("trans-none", transSel.value === "none");
+    player.style.setProperty("--posy", posSel.value + "%"); // 写真の上下位置
     // フェードが表示秒数より長いと次の写真が重なり続けるので、表示秒数の9割までに抑える
     fadeMs = Math.min(parseFloat(fadeSel.value) * 1000, getSec() * 1000 * 0.9);
     player.style.setProperty("--fade", fadeMs + "ms");
@@ -926,7 +939,9 @@
         g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
         const iw = img.naturalWidth, ih = img.naturalHeight;
         const s = fitSel.value === "cover" ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
-        g.drawImage(img, (W - iw * s) / 2, (H - ih * s) / 2, iw * s, ih * s);
+        // 横はまん中、たては「写真の位置」の設定に合わせて余白を上下に振り分ける
+        const py = parseFloat(posSel.value) / 100;
+        g.drawImage(img, (W - iw * s) / 2, (H - ih * s) * py, iw * s, ih * s);
         img.src = "";
         resolve(c);
       };
