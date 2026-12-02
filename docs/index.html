@@ -345,6 +345,15 @@
     position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px));
     color: #fff;
   }
+  /* PiPボタン（左上）と、うまくいかなかったときのメッセージ */
+  .video-view .pip-btn {
+    position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: max(16px, env(safe-area-inset-left, 0px));
+    padding: 10px 16px; font-size: 15px;
+  }
+  .video-view .pip-msg {
+    position: absolute; left: 16px; right: 16px; top: calc(64px + env(safe-area-inset-top, 0px));
+    margin: 0; padding: 10px 14px; border-radius: 12px; background: rgba(0,0,0,.75); color: #fff; font-size: 14px;
+  }
   .pc-grid .thumb[aria-pressed="true"] { border-color: var(--accent); }
   .pc-grid .thumb[aria-pressed="true"]::after {
     content: "✓"; position: absolute; top: 4px; right: 4px;
@@ -495,7 +504,13 @@
 
 <!-- PCの動画の再生画面 -->
 <div id="pcVideo" class="video-view" hidden role="dialog" aria-label="動画の再生">
-  <video id="pcVideoEl" controls playsinline></video>
+  <!-- loop: 最後まで行ったら最初に戻る / autopictureinpicture: 再生中にホーム画面へ戻ると自動でPiPにする（対応ブラウザのみ） -->
+  <video id="pcVideoEl" controls playsinline loop autopictureinpicture></video>
+  <button class="fs-btn pip-btn" id="pcPipBtn" type="button">
+    <svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zm2 2v10h14V7zm6 4h7v5h-7z"/></svg>
+    PiPでくり返し再生
+  </button>
+  <p class="pip-msg" id="pcPipMsg" hidden></p>
   <button class="icon-btn close-btn" id="pcVideoClose" type="button" aria-label="動画を閉じる">
     <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
   </button>
@@ -1286,13 +1301,50 @@
     closePcSheet();
   });
 
-  // 動画の再生画面（全画面やピクチャ・イン・ピクチャは、動画の操作ボタンから）
+  // 動画の再生画面。くり返し再生（loop）し、そのままピクチャ・イン・ピクチャ（PiP）にする
+  const pcPipMsg = $("pcPipMsg");
+  function pcPipError(msg) { pcPipMsg.textContent = msg; pcPipMsg.hidden = false; }
+
+  // PiPにする。iPhoneは「タップした直後（同じ操作の中）」に呼ばないと許可してくれない
+  function pcEnterPip(quiet) {
+    try {
+      if (document.pictureInPictureElement === pcVideoEl) return;
+      if (pcVideoEl.requestPictureInPicture) {
+        pcVideoEl.requestPictureInPicture().catch((e) => { if (!quiet) pcPipError("PiPにできませんでした（" + e.message + "）"); });
+      } else if (pcVideoEl.webkitSupportsPresentationMode && pcVideoEl.webkitSupportsPresentationMode("picture-in-picture")) {
+        pcVideoEl.webkitSetPresentationMode("picture-in-picture"); // 古いiPhone向け
+      } else if (!quiet) {
+        pcPipError("このブラウザはピクチャ・イン・ピクチャに対応していません。");
+      }
+    } catch (e) {
+      if (!quiet) pcPipError("PiPにできませんでした（" + e.message + "）");
+    }
+  }
+
   function pcPlay(src) {
+    pcPipMsg.hidden = true;
     pcVideo.hidden = false;
     pcVideoEl.src = src;
     pcVideoEl.play().catch(() => {});
+    // サムネイルをタップした流れのまま、すぐPiPにしてみる。
+    // 動画の読み込みが間に合わず断られることがあるので、そのときは何も言わずにボタンで入ってもらう
+    if (pcStandalone) pcPipError("ホーム画面アプリではiPhoneの不具合でPiPが使えません。Safariでこのページを開いてください。");
+    else pcEnterPip(true);
   }
+  $("pcPipBtn").addEventListener("click", () => {
+    pcPipMsg.hidden = true;
+    const playing = pcVideoEl.play();
+    pcEnterPip(false);
+    playing && playing.catch(() => {});
+  });
+  // ホーム画面アプリ（Webアプリ）として起動されているか
+  const pcStandalone = navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
+
   function pcStopVideo() {
+    try {
+      if (document.pictureInPictureElement === pcVideoEl) document.exitPictureInPicture().catch(() => {});
+      else if (pcVideoEl.webkitPresentationMode === "picture-in-picture") pcVideoEl.webkitSetPresentationMode("inline");
+    } catch (e) {}
     pcVideoEl.pause();
     pcVideoEl.removeAttribute("src");
     pcVideoEl.load(); // 読み込み途中の動画の通信も止める
