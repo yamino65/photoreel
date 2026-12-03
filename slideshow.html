@@ -243,6 +243,24 @@
   .icon-btn.big svg { width: 28px; height: 28px; }
   .close-btn { width: 40px; height: 40px; }
   .close-btn svg { width: 18px; height: 18px; }
+  /* 動画と並べる表示：横画面は 左3割＝写真 / 右7割＝動画、たて画面は 上半分＝写真 / 下半分＝動画 */
+  .side-video { display: none; }
+  #player.split .side-video {
+    /* 動画は「中身の大きさ」で幅が決まってしまうので、左右の位置ではなく幅で7割を指定する */
+    display: block; position: absolute; top: 0; right: 0;
+    width: 70%; height: 100%; max-width: none; object-fit: contain; background: #000;
+  }
+  #player.split .stage, #player.split .hud { right: 70%; }
+  #player.split .hud-top { padding-right: 10px; }
+  #player.split .hud-bottom { padding-left: 8px; padding-right: 8px; }
+  #player.split .controls { gap: 12px; }
+  #player.split .sec-badge { display: none; }
+  @media (orientation: portrait) {
+    #player.split .side-video { top: 50%; width: 100%; height: 50%; }
+    #player.split .stage { right: 0; bottom: 50%; }
+    #player.split .hud { right: 0; }
+    #player.split .hud-bottom { bottom: 50%; padding-bottom: 12px; }
+  }
   .sec-badge { font-size: 13px; font-variant-numeric: tabular-nums; opacity: .85; }
   /* 動画モード */
   .vm-video { display: none; }
@@ -328,13 +346,15 @@
     position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px));
     color: #fff;
   }
-  /* PiPボタン（左上）と、うまくいかなかったときのメッセージ */
-  .video-view .pip-btn {
+  /* PiPボタン・「写真と並べる」ボタン（左上）と、うまくいかなかったときのメッセージ */
+  .video-view .vv-btns {
     position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: max(16px, env(safe-area-inset-left, 0px));
-    padding: 10px 16px; font-size: 15px;
+    right: 72px; display: flex; flex-wrap: wrap; gap: 8px;
   }
+  .video-view .vv-btns .fs-btn { padding: 10px 16px; font-size: 15px; }
+  .video-view .vv-btns .fs-btn.sub { background: rgba(255,255,255,.15); color: #fff; border: 1px solid rgba(255,255,255,.3); }
   .video-view .pip-msg {
-    position: absolute; left: 16px; right: 16px; top: calc(64px + env(safe-area-inset-top, 0px));
+    position: absolute; left: 16px; right: 16px; top: calc(120px + env(safe-area-inset-top, 0px));
     margin: 0; padding: 10px 14px; border-radius: 12px; background: rgba(0,0,0,.75); color: #fff; font-size: 14px;
   }
   .pc-grid .thumb[aria-pressed="true"] { border-color: var(--accent); }
@@ -489,10 +509,16 @@
 <div id="pcVideo" class="video-view" hidden role="dialog" aria-label="動画の再生">
   <!-- loop: 最後まで行ったら最初に戻る / autopictureinpicture: 再生中にホーム画面へ戻ると自動でPiPにする（対応ブラウザのみ） -->
   <video id="pcVideoEl" controls playsinline loop autopictureinpicture></video>
-  <button class="fs-btn pip-btn" id="pcPipBtn" type="button">
-    <svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zm2 2v10h14V7zm6 4h7v5h-7z"/></svg>
-    PiPでくり返し再生
-  </button>
+  <div class="vv-btns">
+    <button class="fs-btn" id="pcPipBtn" type="button">
+      <svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zm2 2v10h14V7zm6 4h7v5h-7z"/></svg>
+      PiPでくり返し再生
+    </button>
+    <button class="fs-btn sub" id="pcSplitBtn" type="button">
+      <svg viewBox="0 0 24 24"><path d="M2 5h20v14H2zm2 2v10h5V7zm7 0v10h9V7z"/></svg>
+      写真スライドと並べる
+    </button>
+  </div>
   <p class="pip-msg" id="pcPipMsg" hidden></p>
   <button class="icon-btn close-btn" id="pcVideoClose" type="button" aria-label="動画を閉じる">
     <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
@@ -506,6 +532,8 @@
     <img class="layer" id="layerB" alt="">
     <video id="vmVideo" class="vm-video" muted playsinline></video>
   </div>
+  <!-- 写真スライドの横に並べてくり返し再生する動画（PCの動画から「写真スライドと並べる」を選んだとき） -->
+  <video id="sideVideo" class="side-video" controls playsinline loop></video>
   <div class="hud hud-top">
     <span class="counter" id="counter">1 / 1</span>
     <button class="icon-btn close-btn" id="closeBtn" type="button" aria-label="閉じる">
@@ -559,6 +587,9 @@
   const ICON_PLAY = '<path d="M8 5v14l11-7z"/>';
 
   // ===== 状態 =====
+  // 写真スライドと並べて再生する動画（ないときは null）と、その再生開始位置（秒）
+  const sideVideo = $("sideVideo");
+  let splitSrc = null, splitTime = 0;
   // items: { url: 表示用URL, thumb: サムネイルURL, sample: サンプルかどうか }
   let items = [];
   let usingSamples = true;
@@ -785,7 +816,14 @@
     document.body.style.overflow = "hidden";
     // パソコンでは本物の全画面にする（iPhoneは非対応なので失敗しても無視）
     showHud();
-    if (vmodeSel.value === "video") { startVideoMode(); return; }
+    // 動画と並べるときは、右（たて画面では下）でその動画をくり返し再生する。動画モードは使わない
+    player.classList.toggle("split", !!splitSrc);
+    if (splitSrc) {
+      sideVideo.src = splitSrc;
+      // 見ていた続きから（動画の長さなどが読み込まれてからでないと位置を変えられない）
+      if (splitTime) { const t = splitTime; sideVideo.addEventListener("loadedmetadata", () => { sideVideo.currentTime = t; }, { once: true }); }
+      sideVideo.play().catch(() => {});
+    } else if (vmodeSel.value === "video") { startVideoMode(); return; }
     try { player.requestFullscreen?.().catch(() => {}); } catch (e) {}
     show(0);
     setPlaying(true);
@@ -794,6 +832,13 @@
   function stop() {
     setPlaying(false);
     stopVideoMode();
+    if (splitSrc) {
+      splitSrc = null; splitTime = 0;
+      player.classList.remove("split");
+      sideVideo.pause();
+      sideVideo.removeAttribute("src");
+      sideVideo.load(); // 読み込み途中の通信も止める
+    }
     player.hidden = true;
     document.body.style.overflow = "";
     try { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch (e) {}
@@ -1319,6 +1364,16 @@
     const playing = pcVideoEl.play();
     pcEnterPip(false);
     playing && playing.catch(() => {});
+  });
+  // 「写真スライドと並べる」：いま見ている動画を右に置いて、選んである写真のスライドショーを始める
+  $("pcSplitBtn").addEventListener("click", () => {
+    const src = pcVideoEl.getAttribute("src");
+    if (!src) return;
+    const t = pcVideoEl.currentTime || 0;
+    pcStopVideo();
+    closePcSheet();
+    splitSrc = src; splitTime = t;
+    start(); // タップの流れのまま再生を始める（音ありで再生できるように）
   });
   // ホーム画面アプリ（Webアプリ）として起動されているか
   const pcStandalone = navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
