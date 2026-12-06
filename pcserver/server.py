@@ -138,6 +138,74 @@ def list_dir(root, rel):
     return {"dirs": dirs, "images": images, "videos": videos}
 
 
+def peek_dir(root, rel):
+    """アルバム表示用：フォルダの表紙（名前順で先頭の写真。写真が無ければ先頭の動画）と、写真・動画の数"""
+    d = safe_path(root, rel)
+    if not d or not os.path.isdir(d):
+        return None
+    join = lambda n: (rel + "/" if rel else "") + n
+    images, videos, dirs = [], [], 0
+    try:
+        with os.scandir(d) as it:
+            for e in it:
+                try:
+                    if getattr(e.stat(), "st_file_attributes", 0) & HIDDEN or e.name.startswith("$"):
+                        continue
+                    if e.is_dir():
+                        dirs += 1
+                    elif is_image(e.name):
+                        images.append(e.name)
+                    elif video_type(e.name):
+                        videos.append(e.name)
+                except OSError:
+                    continue
+    except OSError:
+        pass  # 読む権限のないフォルダは「空」として扱う
+    cover, kind = None, None
+    if images:
+        cover, kind = join(min(images)), "image"
+    elif videos:
+        cover, kind = join(min(videos)), "video"
+    elif dirs:
+        cover, kind = deep_cover(d, rel, 2)  # 中にフォルダしか無いときは、その中から表紙を探す
+    return {"cover": cover, "kind": kind, "images": len(images), "videos": len(videos), "dirs": dirs}
+
+
+def deep_cover(d, rel, depth):
+    """フォルダの中のフォルダ（中身が最近変わった順に最大20個、depth 階層まで）から、最初に見つかった写真か動画を返す"""
+    if depth <= 0:
+        return None, None
+    subs = []
+    try:
+        with os.scandir(d) as it:
+            for e in it:
+                try:
+                    st = e.stat()
+                    if e.is_dir() and not (getattr(st, "st_file_attributes", 0) & HIDDEN) and not e.name.startswith("$"):
+                        subs.append((st.st_mtime, e.name))
+                except OSError:
+                    continue
+    except OSError:
+        return None, None
+    for _, name in sorted(subs, reverse=True)[:20]:
+        sd, srel = os.path.join(d, name), (rel + "/" if rel else "") + name
+        try:
+            with os.scandir(sd) as it:
+                names = [e.name for e in it if e.is_file()]
+        except OSError:
+            continue
+        imgs = [n for n in names if is_image(n)]
+        if imgs:
+            return srel + "/" + min(imgs), "image"
+        vids = [n for n in names if video_type(n)]
+        if vids:
+            return srel + "/" + min(vids), "video"
+        found = deep_cover(sd, srel, depth - 1)
+        if found[0]:
+            return found
+    return None, None
+
+
 def thumb_bytes(root, rel, size):
     """縮小したJPEGを返す。一度作ったものは保存しておき、元の写真が変わっていなければ使い回す"""
     p = safe_path(root, rel)
@@ -251,6 +319,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json([{"name": r["name"], "ok": os.path.isdir(r["path"])} for r in ROOTS])
             if u.path == "/api/list":
                 r = list_dir(arg("root", "0"), arg("dir"))
+                return self.send_json(r) if r is not None else self.send_json({"error": "フォルダがありません"}, 404)
+            if u.path == "/api/peek":
+                r = peek_dir(arg("root", "0"), arg("dir"))
                 return self.send_json(r) if r is not None else self.send_json({"error": "フォルダがありません"}, 404)
             if u.path == "/img":
                 size = int(arg("w", "300"))

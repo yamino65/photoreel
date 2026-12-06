@@ -326,6 +326,29 @@
     background: var(--accent); border-radius: 3px 3px 0 0;
   }
   .folder .fname { flex: 1; min-width: 0; word-break: break-all; }
+  /* 表示方法の切り替え（アルバム／リスト） */
+  .view-toggle { display: flex; justify-content: flex-end; margin-bottom: 10px; }
+  .view-toggle button { padding: 6px 12px; font-size: 13px; border-radius: 0; }
+  .view-toggle button:first-child { border-radius: 10px 0 0 10px; }
+  .view-toggle button:last-child { border-radius: 0 10px 10px 0; border-left: none; }
+  .view-toggle button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 700; }
+  /* アルバム表示：iPhoneの「アルバム」のように、先頭の写真を表紙にした四角を並べる */
+  .albums { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px 12px; }
+  .album {
+    display: flex; flex-direction: column; gap: 2px; text-align: left;
+    padding: 0; background: none; border: none; border-radius: 0; min-width: 0;
+  }
+  .album:disabled { opacity: .45; }
+  .album .cover {
+    position: relative; width: 100%; aspect-ratio: 1; border-radius: 10px; overflow: hidden;
+    background: var(--surface); display: grid; place-items: center; margin-bottom: 4px;
+  }
+  .album .cover img, .album .cover video {
+    position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; object-fit: cover; display: block; pointer-events: none;
+  }
+  .album .cover .ficon { transform: scale(1.6); opacity: .5; }
+  .album .aname { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .album .acount { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 1.2em; }
   .folder .fcount { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
   .pc-heading { font-size: 14px; color: var(--muted); margin: 18px 0 8px; font-weight: 700; }
   .pc-grid .thumb { padding: 0; border: 2px solid transparent; }
@@ -1196,11 +1219,96 @@
   let pcRoots = [], pcRoot = -1, pcDir = "";  // いま開いている場所（pcRoot が -1 のときは最初の画面）
   let pcImages = [], pcSelected = new Set();
   // 動画の小さなプレビューは、画面に見えてから読み込む（一度に何本も読み込まないように）
+  // （アルバムの表紙も同じ仕組みで、見えてから中身を問い合わせる。そのときは要素に付けた _load を呼ぶ）
   const pcLazy = "IntersectionObserver" in window ? new IntersectionObserver((entries) => entries.forEach((e) => {
     if (!e.isIntersecting) return;
     pcLazy.unobserve(e.target);
-    e.target.src = e.target.dataset.src;
+    if (e.target._load) e.target._load();
+    else e.target.src = e.target.dataset.src;
   }), { root: pcBody, rootMargin: "200px" }) : null;
+
+  // フォルダの表示方法：album（先頭の写真を表紙にした四角）／ list（名前の一覧）。前回選んだほうを覚えておく
+  const PCVIEW_KEY = "photoreel-pcview";
+  let pcView = "album";
+  try { pcView = localStorage.getItem(PCVIEW_KEY) || "album"; } catch (e) {}
+  function pcViewToggle() {
+    const wrap = document.createElement("div");
+    wrap.className = "view-toggle";
+    [["album", "アルバム"], ["list", "リスト"]].forEach(([v, label]) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = label;
+      b.setAttribute("aria-pressed", String(pcView === v));
+      b.addEventListener("click", () => {
+        if (pcView === v) return;
+        pcView = v;
+        try { localStorage.setItem(PCVIEW_KEY, v); } catch (e) {}
+        pcRoot === -1 ? pcShowRoots() : pcOpen(pcRoot, pcDir); // 今の画面を描き直す
+      });
+      wrap.appendChild(b);
+    });
+    return wrap;
+  }
+
+  // 写真・動画・フォルダの数を「写真 12・動画 3」のように短く書く
+  function pcCountText(r) {
+    const parts = [];
+    if (r.images) parts.push(`写真 ${r.images}`);
+    if (r.videos) parts.push(`動画 ${r.videos}`);
+    if (!parts.length && r.dirs) parts.push(`フォルダ ${r.dirs}`);
+    return parts.join("・") || "空";
+  }
+
+  // アルバム表示の1つ分。表紙と数は、画面に見えてから /api/peek で問い合わせる
+  function pcAlbumButton(name, root, dir, note, onClick) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "album";
+    const cover = document.createElement("span");
+    cover.className = "cover";
+    const icon = document.createElement("span");
+    icon.className = "ficon"; icon.setAttribute("aria-hidden", "true");
+    cover.appendChild(icon);
+    const n = document.createElement("span");
+    n.className = "aname"; n.textContent = name;
+    const c = document.createElement("span");
+    c.className = "acount"; c.textContent = note || "";
+    b.append(cover, n, c);
+    b.addEventListener("click", onClick);
+    if (root === null) return b; // 見つからない場所などは問い合わせない
+    cover._load = async () => {
+      try {
+        const r = await pcApi("/api/peek", { root, dir });
+        c.textContent = pcCountText(r);
+        if (r.kind === "image") {
+          const img = document.createElement("img");
+          img.alt = ""; img.src = pcUrl("/img", { root, p: r.cover, w: 300 });
+          img.onload = () => icon.remove();
+          cover.appendChild(img);
+        } else if (r.kind === "video") {
+          const v = document.createElement("video");
+          v.muted = true; v.playsInline = true; v.preload = "metadata";
+          v.src = pcUrl("/video", { root, p: r.cover }) + "#t=0.5"; // 0.5秒目の絵を表紙にする
+          v.addEventListener("loadeddata", () => icon.remove(), { once: true });
+          cover.appendChild(v);
+        }
+      } catch (e) { c.textContent = ""; }
+    };
+    if (pcLazy) pcLazy.observe(cover); else cover._load();
+    return b;
+  }
+
+  // フォルダを今の表示方法で並べる。items: { name, dir, note, disabled, onClick }
+  function pcFolderList(root, items) {
+    const list = document.createElement("div");
+    list.className = pcView === "album" ? "albums" : "folders";
+    items.forEach((it) => {
+      const b = pcView === "album"
+        ? pcAlbumButton(it.name, it.disabled ? null : root(it), it.dir, it.note, it.onClick)
+        : pcFolderButton(it.name, it.note, it.onClick);
+      b.disabled = !!it.disabled;
+      list.appendChild(b);
+    });
+    return list;
+  }
 
   function pcMessage(msg) { pcBody.innerHTML = ""; const p = document.createElement("p"); p.className = "sheet-msg"; p.textContent = msg; pcBody.appendChild(p); }
   function pcHeading(text) { const h = document.createElement("h3"); h.className = "pc-heading"; h.textContent = text; return h; }
@@ -1226,14 +1334,10 @@
     try {
       pcRoots = await pcApi("/api/roots");
       pcBody.innerHTML = "";
-      const list = document.createElement("div");
-      list.className = "folders";
-      pcRoots.forEach((r, i) => {
-        const b = pcFolderButton(r.name, r.ok ? "" : "見つかりません", () => pcOpen(i, ""));
-        b.disabled = !r.ok;
-        list.appendChild(b);
-      });
-      pcBody.appendChild(list);
+      pcBody.appendChild(pcViewToggle());
+      pcBody.appendChild(pcFolderList((it) => it.root, pcRoots.map((r, i) => ({
+        name: r.name, root: i, dir: "", note: r.ok ? "" : "見つかりません", disabled: !r.ok, onClick: () => pcOpen(i, ""),
+      }))));
     } catch (e) { pcMessage(e.message); }
   }
 
@@ -1252,10 +1356,10 @@
       if (!r.dirs.length && !r.videos.length && !r.images.length) return pcMessage("写真や動画はありません");
 
       if (r.dirs.length) {
-        const list = document.createElement("div");
-        list.className = "folders";
-        r.dirs.forEach((d) => list.appendChild(pcFolderButton(d.name, "", () => pcOpen(root, d.path))));
-        pcBody.appendChild(list);
+        pcBody.appendChild(pcViewToggle());
+        pcBody.appendChild(pcFolderList(() => root, r.dirs.map((d) => ({
+          name: d.name, dir: d.path, note: "", onClick: () => pcOpen(root, d.path),
+        }))));
       }
 
       if (r.videos.length) {
