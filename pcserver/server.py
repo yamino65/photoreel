@@ -29,7 +29,9 @@ from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOCS = os.path.join(os.path.dirname(HERE), "docs")
-DATA = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "photoreel-pc")  # 設定・縮小画像・記録の置き場
+# 設定・縮小画像・記録の置き場。PCの起動時（ログイン前）に動くと LOCALAPPDATA が無いことがあるので、
+# そのときもログイン後と同じ場所（同じ鍵）を使うよう、ユーザーのフォルダから組み立てる
+DATA = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local"), "photoreel-pc")
 CONFIG = os.path.join(DATA, "config.json")
 CACHE = os.path.join(DATA, "cache")
 LOG = os.path.join(DATA, "server.log")
