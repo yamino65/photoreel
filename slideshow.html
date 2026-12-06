@@ -340,23 +340,27 @@
     content: ""; position: absolute; left: 50%; top: 45%; transform: translate(-35%, -50%);
     border-style: solid; border-width: 10px 0 10px 16px; border-color: transparent transparent transparent rgba(255,255,255,.9);
   }
-  .video-view { position: fixed; inset: 0; z-index: 60; background: #000; }
-  .video-view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-  .video-view .close-btn {
-    position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px));
-    color: #fff;
+  /* 動画の再生画面：上の段＝ボタン類、その下の残り全部＝動画。
+     動画を画面のいちばん上まで広げると、iPhoneの動画の操作ボタン（左上の全画面ボタン）が時計の表示と重なって押せないため分ける */
+  .video-view {
+    position: fixed; inset: 0; z-index: 60; background: #000;
+    display: flex; flex-direction: column;
   }
-  /* PiPボタン・「写真と並べる」ボタン（左上）と、うまくいかなかったときのメッセージ */
-  .video-view .vv-btns {
-    position: absolute; top: calc(10px + env(safe-area-inset-top, 0px)); left: max(16px, env(safe-area-inset-left, 0px));
-    right: 72px; display: flex; flex-wrap: wrap; gap: 8px;
+  .video-view video { flex: 1; min-height: 0; width: 100%; max-width: none; object-fit: contain; display: block; }
+  .video-view .vv-top {
+    flex: none; display: flex; align-items: flex-start; gap: 10px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 10px max(16px, env(safe-area-inset-left, 0px));
   }
+  .video-view .close-btn { flex: none; color: #fff; }
+  /* PiPボタン・「写真と並べる」ボタンと、うまくいかなかったときのメッセージ */
+  .video-view .vv-btns { flex: 1; display: flex; flex-wrap: wrap; gap: 8px; }
   .video-view .vv-btns .fs-btn { padding: 10px 16px; font-size: 15px; }
   .video-view .vv-btns .fs-btn.sub { background: rgba(255,255,255,.15); color: #fff; border: 1px solid rgba(255,255,255,.3); }
   .video-view .pip-msg {
-    position: absolute; left: 16px; right: 16px; top: calc(120px + env(safe-area-inset-top, 0px));
-    margin: 0; padding: 10px 14px; border-radius: 12px; background: rgba(0,0,0,.75); color: #fff; font-size: 14px;
+    flex: none; margin: 0 16px 10px; padding: 10px 14px; border-radius: 12px;
+    background: rgba(255,255,255,.1); color: #fff; font-size: 14px;
   }
+  .video-view .pip-msg a { color: var(--accent); font-weight: 700; }
   .pc-grid .thumb[aria-pressed="true"] { border-color: var(--accent); }
   .pc-grid .thumb[aria-pressed="true"]::after {
     content: "✓"; position: absolute; top: 4px; right: 4px;
@@ -507,8 +511,7 @@
 
 <!-- PCの動画の再生画面 -->
 <div id="pcVideo" class="video-view" hidden role="dialog" aria-label="動画の再生">
-  <!-- loop: 最後まで行ったら最初に戻る / autopictureinpicture: 再生中にホーム画面へ戻ると自動でPiPにする（対応ブラウザのみ） -->
-  <video id="pcVideoEl" controls playsinline loop autopictureinpicture></video>
+  <div class="vv-top">
   <div class="vv-btns">
     <button class="fs-btn" id="pcPipBtn" type="button">
       <svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zm2 2v10h14V7zm6 4h7v5h-7z"/></svg>
@@ -519,10 +522,13 @@
       写真スライドと並べる
     </button>
   </div>
-  <p class="pip-msg" id="pcPipMsg" hidden></p>
   <button class="icon-btn close-btn" id="pcVideoClose" type="button" aria-label="動画を閉じる">
     <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
   </button>
+  </div>
+  <p class="pip-msg" id="pcPipMsg" hidden></p>
+  <!-- loop: 最後まで行ったら最初に戻る / autopictureinpicture: 再生中にホーム画面へ戻ると自動でPiPにする（対応ブラウザのみ） -->
+  <video id="pcVideoEl" controls playsinline loop autopictureinpicture></video>
 </div>
 
 <!-- 再生画面 -->
@@ -1333,12 +1339,33 @@
   const pcPipMsg = $("pcPipMsg");
   function pcPipError(msg) { pcPipMsg.textContent = msg; pcPipMsg.hidden = false; }
 
+  // ホーム画面アプリではPiPが使えないので、Safariでこのページを開き直し、同じ動画を出す。
+  // 「x-safari-http://…」は、Safariアプリでそのページを開かせるためのiPhone専用のURL。
+  // どの動画かは「#pcvideo=…」としてURLの最後に付けて渡す（Safari側で開いたときに読み取る）
+  function pcSafariUrl() {
+    const base = location.href.split("#")[0];
+    return "x-safari-" + base + "#pcvideo=" + encodeURIComponent(pcVideoEl.getAttribute("src") || "");
+  }
+  function pcSuggestSafari() {
+    pcPipMsg.textContent = "ホーム画面のアイコンから開いたときは、iPhoneの不具合でPiPが使えません。";
+    const a = document.createElement("a");
+    a.href = pcSafariUrl();
+    a.textContent = "Safariでこの動画を開く";
+    pcPipMsg.append(document.createElement("br"), a);
+    pcPipMsg.hidden = false;
+  }
+
   // PiPにする。iPhoneは「タップした直後（同じ操作の中）」に呼ばないと許可してくれない
   function pcEnterPip(quiet) {
     try {
       if (document.pictureInPictureElement === pcVideoEl) return;
       if (pcVideoEl.requestPictureInPicture) {
-        pcVideoEl.requestPictureInPicture().catch((e) => { if (!quiet) pcPipError("PiPにできませんでした（" + e.message + "）"); });
+        pcVideoEl.requestPictureInPicture().catch((e) => {
+          if (quiet) return;
+          // 「この動画はPiPに対応していません」と断られたら、たいていホーム画面アプリから開いているため
+          if (/support/i.test(e.message)) pcSuggestSafari();
+          else pcPipError("PiPにできませんでした（" + e.message + "）。もう一度押してください。");
+        });
       } else if (pcVideoEl.webkitSupportsPresentationMode && pcVideoEl.webkitSupportsPresentationMode("picture-in-picture")) {
         pcVideoEl.webkitSetPresentationMode("picture-in-picture"); // 古いiPhone向け
       } else if (!quiet) {
@@ -1356,10 +1383,11 @@
     pcVideoEl.play().catch(() => {});
     // サムネイルをタップした流れのまま、すぐPiPにしてみる。
     // 動画の読み込みが間に合わず断られることがあるので、そのときは何も言わずにボタンで入ってもらう
-    if (pcStandalone) pcPipError("ホーム画面アプリではiPhoneの不具合でPiPが使えません。Safariでこのページを開いてください。");
+    if (pcStandalone) pcSuggestSafari();
     else pcEnterPip(true);
   }
   $("pcPipBtn").addEventListener("click", () => {
+    if (pcStandalone) { location.href = pcSafariUrl(); return; } // ホーム画面アプリなら、Safariで開き直す
     pcPipMsg.hidden = true;
     const playing = pcVideoEl.play();
     pcEnterPip(false);
@@ -1429,6 +1457,19 @@
   if (PC) {
     $("pcPickBtn").hidden = false;
     $("pcPower").hidden = false;
+    // ホーム画面アプリから「Safariでこの動画を開く」で来たときは、その動画の再生画面を出す
+    const m = location.hash.match(/^#pcvideo=(.+)$/);
+    if (m) {
+      history.replaceState(null, "", location.href.split("#")[0]); // 再読み込みでまた開かないよう、#以降を消す
+      const src = decodeURIComponent(m[1]);
+      if (src.startsWith("/video?")) {
+        pcPipMsg.hidden = true;
+        pcVideo.hidden = false;
+        pcVideoEl.src = src;
+        pcVideoEl.play().catch(() => {}); // 音ありだと自動では始まらないことがある（そのときは再生ボタンで）
+        pcPipError("「PiPでくり返し再生」を押すとPiPになります。");
+      }
+    }
   }
 
   // ===== 起動 =====
