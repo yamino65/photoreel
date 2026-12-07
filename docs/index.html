@@ -219,6 +219,11 @@
     will-change: opacity, transform;
   }
   #player.fit-cover .layer { object-fit: cover; }
+  /* 「PiPの下に収める」：たて画面のとき、上の PIP_TOP（PiPの小窓が来る範囲）を空け、残りの範囲の中で写真をまん中に置く。
+     横長の写真は残りの範囲のたての中央に、縦長の写真は残りの範囲に全体が収まる大きさになる */
+  @media (orientation: portrait) {
+    #player.pip-area:not(.split) .stage { top: var(--pip-top, 31%); }
+  }
   .layer.on { opacity: 1; }
   #player.trans-none .layer { transition: none; }
   .layer.kb { animation: kenburns var(--kb-dur, 6s) linear forwards; }
@@ -483,6 +488,7 @@
           <option value="65">少し下</option>
           <option value="80">下寄り</option>
           <option value="100">いちばん下</option>
+          <option value="pip">PiPの下に収める（上3割を空ける）</option>
         </select>
       </div>
       <div class="opt">
@@ -631,6 +637,9 @@
 
   const ICON_PAUSE = '<path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/>';
   const ICON_PLAY = '<path d="M8 5v14l11-7z"/>';
+
+  // PiPの小窓が画面の上から何割まで来るか（iPhone 16e のたて画面で測った値に、少しすき間を足したもの）
+  const PIP_TOP = 0.31;
 
   // ===== 状態 =====
   // 写真スライドと並べて再生する動画（ないときは null）と、その再生開始位置（秒）
@@ -852,7 +861,11 @@
     pos = 0; elapsed = 0; finished = false;
     player.classList.toggle("fit-cover", fitSel.value === "cover");
     player.classList.toggle("trans-none", transSel.value === "none");
-    player.style.setProperty("--posy", posSel.value + "%"); // 写真の上下位置
+    // 写真の上下位置。「PiPの下に収める」のときは、写真を出す範囲を下7割にして、その中のまん中に置く
+    const pipArea = posSel.value === "pip";
+    player.classList.toggle("pip-area", pipArea);
+    player.style.setProperty("--pip-top", PIP_TOP * 100 + "%");
+    player.style.setProperty("--posy", pipArea ? "50%" : posSel.value + "%");
     // フェードが表示秒数より長いと次の写真が重なり続けるので、表示秒数の9割までに抑える
     fadeMs = Math.min(parseFloat(fadeSel.value) * 1000, getSec() * 1000 * 0.9);
     player.style.setProperty("--fade", fadeMs + "ms");
@@ -1027,10 +1040,16 @@
         const g = c.getContext("2d");
         g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
         const iw = img.naturalWidth, ih = img.naturalHeight;
-        const s = fitSel.value === "cover" ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih);
-        // 横はまん中、たては「写真の位置」の設定に合わせて余白を上下に振り分ける
-        const py = parseFloat(posSel.value) / 100;
-        g.drawImage(img, (W - iw * s) / 2, (H - ih * s) * py, iw * s, ih * s);
+        // 写真を置く範囲。「PiPの下に収める」でたて長の動画なら、上の PIP_TOP を空けた下の範囲だけを使う
+        const top = posSel.value === "pip" && H > W ? Math.round(H * PIP_TOP) : 0;
+        const AH = H - top;
+        const s = fitSel.value === "cover" ? Math.max(W / iw, AH / ih) : Math.min(W / iw, AH / ih);
+        // 横はまん中、たては「写真の位置」の設定に合わせて余白を上下に振り分ける（PiPの下のときは範囲のまん中）
+        const py = posSel.value === "pip" ? 0.5 : parseFloat(posSel.value) / 100;
+        g.save();
+        g.beginPath(); g.rect(0, top, W, AH); g.clip(); // 範囲の外（PiPの場所）にはみ出さないように
+        g.drawImage(img, (W - iw * s) / 2, top + (AH - ih * s) * py, iw * s, ih * s);
+        g.restore();
         img.src = "";
         resolve(c);
       };
