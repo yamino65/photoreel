@@ -285,23 +285,65 @@
   .icon-btn.big svg { width: 28px; height: 28px; }
   .close-btn { width: 40px; height: 40px; }
   .close-btn svg { width: 18px; height: 18px; }
-  /* 動画と並べる表示：横画面は 左3割＝写真 / 右7割＝動画、たて画面は 上半分＝写真 / 下半分＝動画 */
-  .side-video { display: none; }
+  /* 動画と並べる表示：横画面は 左＝写真 / 右＝動画、たて画面は 上＝写真 / 下＝動画。
+     --sp は写真の広さ（横画面は幅、たて画面は高さ。初めは横3割・たて5割）。.swap で写真と動画の場所を入れ替える。
+     --vp は動画の広さ（100% − 写真の広さ） */
+  .side-video, .split-bar { display: none; }
+  #player.split { --sp: 30%; --vp: calc(100% - var(--sp)); }
   #player.split .side-video {
-    /* 動画は「中身の大きさ」で幅が決まってしまうので、左右の位置ではなく幅で7割を指定する */
+    /* 動画は「中身の大きさ」で幅が決まってしまうので、左右の位置ではなく幅で広さを指定する */
     display: block; position: absolute; top: 0; right: 0;
-    width: 70%; height: 100%; max-width: none; object-fit: contain; background: #000;
+    width: var(--vp); height: 100%; max-width: none; object-fit: contain; background: #000;
   }
-  #player.split .stage, #player.split .hud { right: 70%; }
+  #player.split .stage, #player.split .hud { right: var(--vp); }
+  #player.split.swap .side-video { right: auto; left: 0; }
+  #player.split.swap .stage, #player.split.swap .hud { right: 0; left: var(--vp); }
   #player.split .top-row { padding-right: 10px; }
   #player.split .hud-bottom { padding-left: 8px; padding-right: 8px; }
   #player.split .controls { gap: 12px; }
   #player.split .sec-badge { display: none; }
+  /* 写真と動画のさかい目の線。指で動かして広さを変える。まん中の丸ボタンで上下（左右）を入れ替える */
+  #player.split .split-bar {
+    display: flex; align-items: center; justify-content: center;
+    position: absolute; z-index: 5; top: 0; bottom: 0; width: 28px; left: calc(var(--sp) - 14px);
+    touch-action: none; cursor: col-resize;
+  }
+  #player.split.swap .split-bar { left: calc(var(--vp) - 14px); }
+  .split-bar::before {
+    content: ""; position: absolute; top: 0; bottom: 0; left: 13px; width: 2px; background: rgba(255,255,255,.35);
+  }
+  .split-bar.drag::before { background: var(--accent); }
+  .split-grip {
+    position: relative; width: 8px; height: 44px; border-radius: 4px;
+    background: rgba(255,255,255,.75); box-shadow: 0 0 4px rgba(0,0,0,.6);
+  }
+  .split-swap {
+    position: absolute; top: calc(50% + 34px); left: -4px;
+    width: 36px; height: 36px; border-radius: 50%; padding: 0;
+    background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.4); color: #fff;
+    display: grid; place-items: center; transition: opacity .3s ease;
+  }
+  .split-swap svg { width: 20px; height: 20px; fill: currentColor; }
+  #player.hud-hidden .split-swap { opacity: 0; pointer-events: none; }
   @media (orientation: portrait) {
-    #player.split .side-video { top: 50%; width: 100%; height: 50%; }
-    #player.split .stage { right: 0; bottom: 50%; }
-    #player.split .hud { right: 0; }
-    #player.split .hud-bottom { bottom: 50%; padding-bottom: 12px; }
+    #player.split { --sp: 50%; }
+    #player.split .side-video { top: var(--sp); left: 0; width: 100%; height: var(--vp); }
+    #player.split .stage { left: 0; right: 0; top: 0; bottom: var(--vp); }
+    #player.split .hud { left: 0; right: 0; }
+    #player.split .hud-bottom { bottom: var(--vp); padding-bottom: 18px; } /* さかい目の線に重ならないよう少し空ける */
+    #player.split.swap .side-video { top: 0; }
+    #player.split.swap .stage { left: 0; top: var(--vp); bottom: 0; }
+    #player.split.swap .hud { left: 0; }
+    #player.split.swap .hud-top { top: var(--vp); padding-top: 18px; }
+    #player.split.swap .hud-bottom { bottom: 0; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+    #player.split .split-bar {
+      top: calc(var(--sp) - 14px); bottom: auto; left: 0; right: 0; width: auto; height: 28px; cursor: row-resize;
+    }
+    #player.split.swap .split-bar { top: calc(var(--vp) - 14px); left: 0; }
+    .split-bar::before { top: 13px; bottom: auto; left: 0; right: 0; width: auto; height: 2px; }
+    .split-grip { width: 44px; height: 8px; }
+    .split-swap { top: -4px; left: calc(50% + 34px); }
+    .split-swap svg { transform: rotate(90deg); }
   }
   .sec-badge { font-size: 13px; font-variant-numeric: tabular-nums; opacity: .85; }
   /* 動画モード */
@@ -717,6 +759,13 @@
   </div>
   <!-- 写真スライドの横に並べてくり返し再生する動画（PCの動画から「写真スライドと並べる」を選んだとき） -->
   <video id="sideVideo" class="side-video" controls playsinline loop></video>
+  <!-- 写真と動画のさかい目（指で動かして広さを変える）と、写真と動画を入れ替えるボタン -->
+  <div class="split-bar" id="splitBar" aria-label="写真と動画のさかい目">
+    <div class="split-grip"></div>
+    <button class="split-swap" id="splitSwap" type="button" aria-label="写真と動画を入れ替える">
+      <svg viewBox="0 0 24 24"><path d="M7 4 2.5 8.5 7 13v-3.3h9V7.3H7zm10 7v3.3H8v2.4h9V20l4.5-4.5z"/></svg>
+    </button>
+  </div>
   <div class="hud hud-top">
     <div class="top-row">
       <span class="counter" id="counter">1 / 1</span>
@@ -780,6 +829,14 @@
   // 写真スライドと並べて再生する動画（ないときは null）と、その再生開始位置（秒）
   const sideVideo = $("sideVideo");
   let splitSrc = null, splitTime = 0;
+  // 並べ方：写真の広さ（割合。横画面とたて画面で別々に覚える）と、写真と動画を入れ替えたかどうか
+  const SPLIT_KEY = "photoreel-split";
+  const portraitMq = matchMedia("(orientation: portrait)");
+  let splitLayout = { land: 0.3, port: 0.5, swap: false };
+  try { Object.assign(splitLayout, JSON.parse(localStorage.getItem(SPLIT_KEY) || "{}")); } catch (e) {}
+  function saveSplitLayout() {
+    try { localStorage.setItem(SPLIT_KEY, JSON.stringify(splitLayout)); } catch (e) { /* 保存できない環境では無視 */ }
+  }
   // items: { url: 表示用URL, thumb: サムネイルURL, sample: サンプルかどうか }
   let items = [];
   let usingSamples = true;
@@ -1012,9 +1069,10 @@
     document.body.style.overflow = "hidden";
     // パソコンでは本物の全画面にする（iPhoneは非対応なので失敗しても無視）
     showHud();
-    // 動画と並べるときは、右（たて画面では下）でその動画をくり返し再生する。動画モードは使わない
+    // 動画と並べるときは、写真の横（たて画面では下。入れ替えたときは反対側）でその動画をくり返し再生する。動画モードは使わない
     player.classList.toggle("split", !!splitSrc);
     if (splitSrc) {
+      applySplitLayout();
       sideVideo.src = splitSrc;
       // 見ていた続きから（動画の長さなどが読み込まれてからでないと位置を変えられない）
       if (splitTime) { const t = splitTime; sideVideo.addEventListener("loadedmetadata", () => { sideVideo.currentTime = t; }, { once: true }); }
@@ -1030,7 +1088,7 @@
     stopVideoMode();
     if (splitSrc) {
       splitSrc = null; splitTime = 0;
-      player.classList.remove("split");
+      player.classList.remove("split", "swap");
       sideVideo.pause();
       sideVideo.removeAttribute("src");
       sideVideo.load(); // 読み込み途中の通信も止める
@@ -1382,6 +1440,50 @@
 
   // ===== 拡大（2本指で広げる・ダブルタップ） =====
   // stage（写真の層）を拡大・移動する。zs＝倍率、zx・zy＝ずらす量（ピクセル）
+  // ===== 動画と並べる表示の、さかい目と入れ替え =====
+  const splitBar = $("splitBar");
+  // 覚えている並べ方を画面に当てる（たて・横で写真の広さが違うので、向きが変わったときも呼ぶ）
+  function applySplitLayout() {
+    const r = portraitMq.matches ? splitLayout.port : splitLayout.land;
+    player.style.setProperty("--sp", r * 100 + "%");
+    player.classList.toggle("swap", !!splitLayout.swap);
+  }
+  portraitMq.addEventListener?.("change", applySplitLayout);
+  // さかい目を指で動かす：指の位置から写真の広さを決める（狭くなりすぎないよう 15%〜85% に収める）
+  let splitDrag = null;
+  splitBar.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".split-swap")) return; // 入れ替えボタンは別あつかい
+    e.preventDefault(); e.stopPropagation();
+    splitBar.setPointerCapture(e.pointerId);
+    splitDrag = e.pointerId;
+    splitBar.classList.add("drag");
+    showHud();
+  });
+  splitBar.addEventListener("pointermove", (e) => {
+    if (splitDrag !== e.pointerId) return;
+    const box = player.getBoundingClientRect(), port = portraitMq.matches;
+    let r = port ? (e.clientY - box.top) / box.height : (e.clientX - box.left) / box.width;
+    if (splitLayout.swap) r = 1 - r; // 入れ替えているときは、指より向こう側が写真
+    r = Math.min(0.85, Math.max(0.15, r));
+    splitLayout[port ? "port" : "land"] = Math.round(r * 1000) / 1000;
+    applySplitLayout();
+  });
+  function splitDragEnd(e) {
+    if (splitDrag !== e.pointerId) return;
+    splitDrag = null;
+    splitBar.classList.remove("drag");
+    saveSplitLayout();
+  }
+  splitBar.addEventListener("pointerup", splitDragEnd);
+  splitBar.addEventListener("pointercancel", splitDragEnd);
+  // 写真と動画の場所を入れ替える（たて画面は上下、横画面は左右）
+  $("splitSwap").addEventListener("click", (e) => {
+    e.stopPropagation();
+    splitLayout.swap = !splitLayout.swap;
+    applySplitLayout();
+    saveSplitLayout();
+  });
+
   const stage = $("stage");
   const ZOOM_MAX = 6, ZOOM_TAP = 2.5;
   let zs = 1, zx = 0, zy = 0;
