@@ -437,14 +437,28 @@ def _hls_make(src, d, hid):
                                encoding="utf-8", errors="replace", creationflags=NO_WINDOW).stderr
         # HEVC（H.265）の映像は、iPhoneが読める印（hvc1）を付ける必要がある
         tag = ["-tag:v", "hvc1"] if re.search(r"Video: hevc", probe) else []
+        video = ["-c", "copy", *tag]
+        if _bad_timing(src):
+            # 時刻が壊れたコマがあると、写すだけでは iPhone が再生できない。映像だけ作り直す（音声は写すだけ）
+            video = ["-c:v", "hevc_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "24", "-b:v", "0",
+                     "-maxrate", "20M", "-bufsize", "40M", "-pix_fmt", "yuv420p", "-tag:v", "hvc1",
+                     "-force_key_frames", "expr:gte(t,n_forced*6)", "-fps_mode", "passthrough", "-c:a", "copy"]
+            log(f"時刻がずれた動画なので映像を作り直します {os.path.basename(src)}")
         cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", src,
-               "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", *tag,
+               "-map", "0:v:0", "-map", "0:a:0?", *video,
                "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event",
                "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
                "-hls_segment_filename", "seg%05d.m4s", "index.m3u8"]  # 書き出し先は下の cwd（切れ端のフォルダ）
         # ffmpeg は場所を「/」だけで区切るため、「\」まじりの場所を渡すと init.mp4 が別のフォルダに書かれる。
         # 切れ端のフォルダで動かし、名前だけを渡す
         r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        if r.returncode != 0 and "hevc_nvenc" in cmd:
+            # NVIDIA の GPU が使えないときは、CPU（x264）で作り直す
+            for n in os.listdir(d):
+                os.remove(os.path.join(d, n))
+            i = cmd.index("hevc_nvenc")
+            cmd[i:i + 17] = ["libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"]
+            r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
         if r.returncode != 0:
             raise RuntimeError(r.stderr[-300:])
         open(os.path.join(d, "done"), "w").close()
@@ -456,6 +470,21 @@ def _hls_make(src, d, hid):
         with _hls_lock:
             _hls_jobs.pop(hid, None)
         hls_cleanup()
+
+
+def _bad_timing(src):
+    """最初のコマで「並べる順の時刻」と「表示する時刻」が2秒以上ずれていれば True。
+    途中に時刻の壊れたコマがあると、ffmpeg がそれに合わせて全部のコマをずらすため、こうなる"""
+    try:
+        r = subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-copyts", "-i", src, "-map", "0:v:0",
+                            "-c", "copy", "-frames:v", "1", "-f", "framemd5", "-"],
+                           capture_output=True, text=True, timeout=60, creationflags=NO_WINDOW)
+        tb = re.search(r"^#tb 0: (\d+)/(\d+)", r.stdout, re.M)
+        row = next(l for l in r.stdout.splitlines() if l and not l.startswith("#"))
+        dts, pts = (int(x) for x in row.split(",")[1:3])
+        return (pts - dts) * int(tb.group(1)) / int(tb.group(2)) > 2
+    except Exception:
+        return False
 
 
 def hls_cleanup():
