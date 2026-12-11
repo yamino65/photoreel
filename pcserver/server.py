@@ -3,18 +3,29 @@
 #   - 設定した場所（ComfyUIの出力・ビデオ・Eドライブなど）のフォルダを1階層ずつ見せる
 #   - 写真は縮小したJPEGにして返す。縮小画像は作ったら保存しておき、次から使い回す
 #   - 動画はそのまま少しずつ返す（途中から再生できるよう、ファイルの一部分だけ渡す Range に対応）
+#   - 大きな動画は HLS（6秒ほどの切れ端に分けて順に渡す、Apple の配信方式）でも配る。長い動画でも止まりにくい。
+#     切れ端は ffmpeg で「切り分けるだけ」（画質は変えない）。作った切れ端は保存して使い回し、合計が上限を超えたら古い順に消す
+#   - 動画の一覧用に、動画の1コマを静止画（JPEG）にして返す
 #   - iPhoneから頼まれたら、PCの電源を切る（1分の猶予つき。取り消しもできる）
+#   - iPhoneから送られた写真・動画を、PCの「ピクチャ\フォトリール\<フォルダ名>」に保存する（スマホの容量を空けるため）
+#     保存したものは、最初の画面の「スマホから送った写真」から見られる。中の写真は別のフォルダへ移すこともできる
+#     iPhoneの「ショートカット」からも、フォーム形式（フォルダ名と写真をまとめて1回で）で送れる
 # 写真・動画や電源の操作は、URLに付けた「鍵」が合っているときだけ受け付ける（同じWi-Fiの他人が使えないように）
 #
 # 使い方: python server.py            … 起動（設定ファイルが無ければ鍵を作って保存する）
 #         python server.py --dry-run  … 電源オフを実際には行わない（試すとき用）
-# 見せる場所は %LOCALAPPDATA%\photoreel-pc\config.json の "roots" で変えられる（変えたらサーバーを起動し直す）
+# 見せる場所は %LOCALAPPDATA%\photoreel-pc\config.json の "roots" で、送った写真の保存先は "upload" で変えられる
+# （変えたらサーバーを起動し直す）
 
+import email
+import email.policy
+import filecmp
 import hashlib
 import hmac
 import io
 import json
 import os
+import re
 import secrets
 import socket
 import stat
@@ -27,6 +38,19 @@ from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
+try:  # 動画を扱う ffmpeg（Python の部品 imageio-ffmpeg に入っているもの）。無ければ HLS と動画の静止画は使わない
+    import imageio_ffmpeg
+    FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
+except Exception:
+    FFMPEG = None
+
+try:  # iPhoneの写真の形式（HEIC）も読めるようにする（pillow-heif が入っているときだけ）
+    from pillow_heif import register_heif_opener
+    register_heif_opener()
+    HEIF = (".heic", ".heif")
+except ImportError:
+    HEIF = ()
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOCS = os.path.join(os.path.dirname(HERE), "docs")
 # 設定・縮小画像・記録の置き場。PCの起動時（ログイン前）に動くと LOCALAPPDATA が無いことがあるので、
@@ -35,13 +59,20 @@ DATA = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expan
 CONFIG = os.path.join(DATA, "config.json")
 CACHE = os.path.join(DATA, "cache")
 LOG = os.path.join(DATA, "server.log")
-IMAGE_EXT = (".png", ".jpg", ".jpeg", ".jfif", ".webp", ".gif", ".bmp")
+IMAGE_EXT = (".png", ".jpg", ".jpeg", ".jfif", ".webp", ".gif", ".bmp") + HEIF
 # iPhoneのSafariで再生できる動画の形式（mkv や avi は再生できないので見せない）
 VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime"}
 SIZES = (300, 2048)  # 縮小画像の大きさ（長い辺のピクセル数）：一覧用 / スライドショー用
 SHUTDOWN_SEC = 60
 DRY_RUN = "--dry-run" in sys.argv
 HIDDEN = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM  # 隠しファイル・システムファイルの印
+HLS_MIN = 200 * 1024 * 1024  # これより大きい動画は HLS で配る（小さい動画はそのまま）
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # ffmpeg を動かすときに黒い画面を出さない
+
+
+def skip_name(name):
+    """一覧に出さない名前：ごみ箱など（$で始まる）、Macの圧縮ファイルに入っている管理用のもの（__MACOSX・._で始まる）"""
+    return name.startswith(("$", "._")) or name == "__MACOSX"
 
 os.makedirs(CACHE, exist_ok=True)
 _log_lock = threading.Lock()
@@ -65,6 +96,12 @@ def load_config():
             {"name": "ビデオ", "path": os.path.join(os.path.expanduser("~"), "Videos")},
             {"name": "Eドライブ", "path": "E:\\"},
         ]
+    if not cfg.get("upload"):
+        # iPhoneから送られた写真の保存先（この中にフォルダを作って分ける）
+        cfg["upload"] = os.path.join(os.path.expanduser("~"), "Pictures", "フォトリール")
+    if not cfg.get("hls_dir"):
+        cfg["hls_dir"] = os.path.join(DATA, "hls")  # 長い動画の切れ端の置き場
+    cfg.setdefault("hls_max_gb", 20)              # 切れ端の合計の上限（GB）。超えたら古い順に消す
     if not cfg.get("key"):
         cfg["key"] = secrets.token_urlsafe(12)
     with open(CONFIG, "w", encoding="utf-8") as f:
@@ -85,8 +122,17 @@ def lan_ip():
 
 
 cfg = load_config()
-ROOTS = [{"name": r["name"], "path": os.path.realpath(r["path"])} for r in cfg["roots"]]
+UPLOAD = os.path.realpath(cfg["upload"])
+os.makedirs(UPLOAD, exist_ok=True)
+# 最初の画面のいちばん前に「スマホから送った写真」を置く（upload: True の場所にだけ、送る・移すができる）
+ROOTS = [{"name": "スマホから送った写真", "path": UPLOAD, "upload": True}] + [
+    {"name": r["name"], "path": os.path.realpath(r["path"])} for r in cfg["roots"]
+    if os.path.normcase(os.path.realpath(r["path"])) != os.path.normcase(UPLOAD)]
 KEY = cfg["key"]
+HLS_DIR = cfg["hls_dir"]
+HLS_MAX = float(cfg["hls_max_gb"]) * 1e9
+UPLOAD_EXT = IMAGE_EXT + tuple(VIDEO_TYPES)  # 送ってよいファイルの種類
+_save_lock = threading.Lock()  # 同じ名前のファイルを同時に作らないように
 
 
 def safe_path(root, rel):
@@ -110,7 +156,7 @@ def video_type(name):
 
 
 def list_dir(root, rel):
-    """フォルダの中身：フォルダ（中身が最近変わった順）・動画・写真（名前順）"""
+    """フォルダの中身：フォルダ（中身が最近変わった順）・動画（名前順）・写真（エクスプローラーの「日付」の古い順）"""
     d = safe_path(root, rel)
     if not d or not os.path.isdir(d):
         return None
@@ -120,20 +166,21 @@ def list_dir(root, rel):
         for e in it:
             try:
                 st = e.stat()
-                if getattr(st, "st_file_attributes", 0) & HIDDEN or e.name.startswith("$"):
+                if getattr(st, "st_file_attributes", 0) & HIDDEN or skip_name(e.name):
                     continue  # ごみ箱や System Volume Information などは見せない
                 if e.is_dir():
                     dirs.append({"name": e.name, "path": join(e.name), "mtime": st.st_mtime})
                 elif is_image(e.name):
-                    images.append({"path": join(e.name)})
+                    images.append({"path": join(e.name), "date": item_date(e.path, st)})
                 elif video_type(e.name):
-                    videos.append({"path": join(e.name), "name": e.name, "size": st.st_size})
+                    videos.append({"path": join(e.name), "name": e.name, "size": st.st_size,
+                                   "hls": bool(FFMPEG) and st.st_size >= HLS_MIN})
             except OSError:
                 continue  # 読む権限のないものは飛ばす
     dirs.sort(key=lambda x: x["mtime"], reverse=True)
     for x in dirs:
         del x["mtime"]
-    images.sort(key=lambda x: x["path"])
+    images.sort(key=lambda x: (x.pop("date"), x["path"]))  # 同じ日付なら名前順
     videos.sort(key=lambda x: x["path"])
     return {"dirs": dirs, "images": images, "videos": videos}
 
@@ -149,7 +196,7 @@ def peek_dir(root, rel):
         with os.scandir(d) as it:
             for e in it:
                 try:
-                    if getattr(e.stat(), "st_file_attributes", 0) & HIDDEN or e.name.startswith("$"):
+                    if getattr(e.stat(), "st_file_attributes", 0) & HIDDEN or skip_name(e.name):
                         continue
                     if e.is_dir():
                         dirs += 1
@@ -181,7 +228,7 @@ def deep_cover(d, rel, depth):
             for e in it:
                 try:
                     st = e.stat()
-                    if e.is_dir() and not (getattr(st, "st_file_attributes", 0) & HIDDEN) and not e.name.startswith("$"):
+                    if e.is_dir() and not (getattr(st, "st_file_attributes", 0) & HIDDEN) and not skip_name(e.name):
                         subs.append((st.st_mtime, e.name))
                 except OSError:
                     continue
@@ -191,7 +238,7 @@ def deep_cover(d, rel, depth):
         sd, srel = os.path.join(d, name), (rel + "/" if rel else "") + name
         try:
             with os.scandir(sd) as it:
-                names = [e.name for e in it if e.is_file()]
+                names = [e.name for e in it if e.is_file() and not skip_name(e.name)]
         except OSError:
             continue
         imgs = [n for n in names if is_image(n)]
@@ -230,6 +277,205 @@ def thumb_bytes(root, rel, size):
         f.write(data)
     os.replace(tmp, cached)  # 書きかけのファイルを読まれないように、書き終えてから名前を変える
     return data
+
+
+def clean_name(name):
+    """フォルダ名・ファイル名として使えない文字（\\ / : * ? " < > |）を取り除く。使えない名前なら空にする"""
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", name or "").strip().rstrip(". ")
+    return "" if not name or name.startswith(".") else name[:100]
+
+
+def upload_folder(folder):
+    """保存先（スマホから送った写真）の中のフォルダ。無ければ作る。folder が空なら保存先そのもの"""
+    folder = clean_name(folder)
+    d = os.path.join(UPLOAD, folder) if folder else UPLOAD
+    os.makedirs(d, exist_ok=True)
+    return d, folder
+
+
+def free_path(d, name):
+    """d の中で name を使える名前にする。同じ名前があれば「名前_1.jpg」のように番号を付ける"""
+    base, ext = os.path.splitext(name)
+    p, n = os.path.join(d, name), 0
+    while os.path.exists(p):
+        n += 1
+        p = os.path.join(d, f"{base}_{n}{ext}")
+    return p
+
+
+def taken_time(path):
+    """写真の中に記録された撮影日時（EXIF）を、時刻の数値で返す。記録が無ければ None"""
+    try:
+        with Image.open(path) as im:
+            exif = im.getexif()
+        # 0x9003 = 撮影した日時（写真の詳しい情報の中）、0x0132 = 写真の日時（基本の情報の中）
+        text = exif.get_ifd(0x8769).get(0x9003) or exif.get(0x0132)
+        return time.mktime(time.strptime(str(text).strip("\x00 ")[:19], "%Y:%m:%d %H:%M:%S"))
+    except Exception:
+        return None
+
+
+_date_cache = {}  # 写真ごとの「日付」（中身が変わっていなければ、読み直さずに使い回す）
+
+
+def item_date(path, st):
+    """エクスプローラーの「日付」列と同じ日付：撮影日時が記録されていればそれ、
+    無ければ「作成日時」と「更新日時」の早いほう（PCにコピーした写真なら、ふつうはコピーした日時）"""
+    k = (path, st.st_mtime_ns, st.st_size)
+    if k not in _date_cache:
+        created = getattr(st, "st_birthtime", st.st_ctime)  # Windowsでは st_ctime が作成日時
+        _date_cache[k] = taken_time(path) or min(created, st.st_mtime)
+    return _date_cache[k]
+
+
+MAX_FORM = 512 * 1024 * 1024  # フォーム形式で一度に受け取る量の上限（いったん全部メモリに読むため）
+SNIFF_EXT = {"JPEG": ".jpg", "PNG": ".png", "GIF": ".gif", "WEBP": ".webp", "BMP": ".bmp", "HEIF": ".heic"}
+
+
+def store(d, tmp, name):
+    """受け取り終えた一時ファイル tmp を、d の中に name の名前で保存する（失敗したら tmp は呼び出し側が消す）。
+    ・名前に写真の拡張子が無いとき（ショートカットから送ると付かないことがある）は、中身から種類を調べて付ける
+    ・中身がまったく同じファイルがすでにあれば（送り直したときなど）、保存しない"""
+    name = clean_name(os.path.basename((name or "").replace("\\", "/"))) or "photo"
+    if not name.lower().endswith(UPLOAD_EXT):
+        try:
+            with Image.open(tmp) as im:
+                ext = SNIFF_EXT.get(im.format, "")
+        except Exception:
+            ext = ""
+        if not ext or ext not in UPLOAD_EXT:
+            return {"error": f"この種類のファイルは保存できません: {name}"}
+        name = os.path.splitext(name)[0] + ext if os.path.splitext(name)[1].lower() in (".heic", ".heif") else name + ext
+    size = os.path.getsize(tmp)
+    for e in os.scandir(d):
+        if e.is_file() and e.path != tmp and e.stat().st_size == size and filecmp.cmp(tmp, e.path, shallow=False):
+            return {"ok": True, "skipped": True, "name": e.name}
+    with _save_lock:
+        p = free_path(d, name)
+        os.replace(tmp, p)  # 全部受け取ってから本当の名前にする（途中で切れたものを写真として見せない）
+    return {"ok": True, "name": os.path.basename(p)}
+
+
+def list_upload_folders():
+    """保存先の中のフォルダ名（中身が最近変わった順）"""
+    out = []
+    with os.scandir(UPLOAD) as it:
+        for e in it:
+            if e.is_dir() and not e.name.startswith((".", "$")):
+                out.append((e.stat().st_mtime, e.name))
+    return [n for _, n in sorted(out, reverse=True)]
+
+
+def video_thumb(root, rel):
+    """動画の一覧用の静止画（1秒目のコマを幅300pxのJPEGに）。作ったものは保存して使い回す"""
+    p = safe_path(root, rel)
+    if not FFMPEG or not p or not os.path.isfile(p) or not video_type(p):
+        return None
+    st = os.stat(p)
+    h = hashlib.sha1(f"{p}|{st.st_mtime_ns}|{st.st_size}|vthumb".encode()).hexdigest()
+    cached = os.path.join(CACHE, h[:2], h + ".jpg")
+    if not os.path.exists(cached):
+        os.makedirs(os.path.dirname(cached), exist_ok=True)
+        tmp = cached + f".{threading.get_ident()}.tmp.jpg"
+        for t in ("1", "0"):  # 1秒より短い動画は最初のコマで
+            subprocess.run([FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-ss", t, "-i", p, "-frames:v", "1",
+                            "-vf", "scale=300:-2", "-q:v", "4", tmp], capture_output=True, timeout=60, creationflags=NO_WINDOW)
+            if os.path.exists(tmp) and os.path.getsize(tmp):
+                os.replace(tmp, cached)
+                break
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    if not os.path.exists(cached):
+        return None
+    with open(cached, "rb") as f:
+        return f.read()
+
+
+_hls_jobs = {}  # 切り分け中の動画（id → ffmpeg の処理）
+_hls_lock = threading.Lock()
+
+
+def hls_start(root, rel):
+    """動画の切り分けを始める（済んでいれば何もしない）。(id, 状態) を返す。
+    状態: ready＝再生を始めてよい / wait＝もう少し待つ / error＝失敗"""
+    p = safe_path(root, rel)
+    if not FFMPEG or not p or not os.path.isfile(p) or not video_type(p):
+        return None, "error"
+    st = os.stat(p)
+    hid = hashlib.sha1(f"{p}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()[:20]
+    d = os.path.join(HLS_DIR, hid)
+    with _hls_lock:
+        job = _hls_jobs.get(hid)
+        # 済んだもの・失敗したもの（"error" の印）は作り直さない（失敗したものは印を消せば作り直す）
+        if not job and not os.path.exists(os.path.join(d, "done")) and not os.path.exists(os.path.join(d, "error")):
+            # 前回の途中で終わったものは消して作り直す
+            if os.path.isdir(d):
+                for n in os.listdir(d):
+                    os.remove(os.path.join(d, n))
+            os.makedirs(d, exist_ok=True)
+            job = threading.Thread(target=_hls_make, args=(p, d, hid), daemon=True)
+            _hls_jobs[hid] = job
+            job.start()
+    os.utime(d)  # 最後に使った日時（古い順に消すときの目安）
+    if os.path.exists(os.path.join(d, "error")):
+        return hid, "error"
+    if os.path.exists(os.path.join(d, "done")):
+        return hid, "ready"
+    # 切れ端が2つ以上できていれば、再生を始められる
+    try:
+        with open(os.path.join(d, "index.m3u8"), encoding="utf-8") as f:
+            ready = sum(1 for line in f if line.startswith("seg")) >= 2
+    except OSError:
+        ready = False
+    return hid, "ready" if ready else "wait"
+
+
+def _hls_make(src, d, hid):
+    """ffmpeg で動画を6秒ほどの切れ端に分ける（映像・音声はそのまま写すだけで、作り直さない）"""
+    try:
+        probe = subprocess.run([FFMPEG, "-hide_banner", "-i", src], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", creationflags=NO_WINDOW).stderr
+        # HEVC（H.265）の映像は、iPhoneが読める印（hvc1）を付ける必要がある
+        tag = ["-tag:v", "hvc1"] if re.search(r"Video: hevc", probe) else []
+        cmd = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", src,
+               "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", *tag,
+               "-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event",
+               "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
+               "-hls_segment_filename", "seg%05d.m4s", "index.m3u8"]  # 書き出し先は下の cwd（切れ端のフォルダ）
+        # ffmpeg は場所を「/」だけで区切るため、「\」まじりの場所を渡すと init.mp4 が別のフォルダに書かれる。
+        # 切れ端のフォルダで動かし、名前だけを渡す
+        r = subprocess.run(cmd, cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NO_WINDOW)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr[-300:])
+        open(os.path.join(d, "done"), "w").close()
+        log(f"動画を切り分けました {os.path.basename(src)}")
+    except Exception as e:
+        open(os.path.join(d, "error"), "w").close()
+        log(f"動画の切り分けに失敗 {os.path.basename(src)}: {e!r}")
+    finally:
+        with _hls_lock:
+            _hls_jobs.pop(hid, None)
+        hls_cleanup()
+
+
+def hls_cleanup():
+    """切れ端の合計が上限を超えていたら、最後に使ったのが古いものから消す（切り分け中のものは消さない）"""
+    try:
+        items = []
+        for e in os.scandir(HLS_DIR):
+            if e.is_dir() and e.name not in _hls_jobs:
+                size = sum(f.stat().st_size for f in os.scandir(e.path) if f.is_file())
+                items.append((e.stat().st_mtime, size, e.path))
+        total = sum(x[1] for x in items)
+        for _, size, path in sorted(items):
+            if total <= HLS_MAX:
+                break
+            for f in os.scandir(path):
+                os.remove(f.path)
+            os.rmdir(path)
+            total -= size
+    except OSError as e:
+        log(f"切れ端の片付けに失敗: {e!r}")
 
 
 def page_bytes(name):
@@ -295,6 +541,32 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 left -= len(chunk)
 
+    def send_hls(self, path):
+        """HLS の目次（index.m3u8）と切れ端を返す。
+        目次の中の切れ端の名前には鍵を付け足す（iPhoneは目次に書かれた名前のまま取りに来るため）"""
+        parts = path.split("/")  # ["", "hls", id, 名前]
+        if len(parts) != 4 or not re.fullmatch(r"[0-9a-f]{20}", parts[2]) or not re.fullmatch(r"[\w.]+", parts[3]):
+            return self.send_json({"error": "not found"}, 404)
+        f = os.path.join(HLS_DIR, parts[2], parts[3])
+        if not os.path.isfile(f):
+            return self.send_json({"error": "not found"}, 404)
+        if parts[3] == "index.m3u8":
+            with open(f, encoding="utf-8") as fp:
+                lines = fp.read().splitlines()
+            out = []
+            for line in lines:
+                if line and not line.startswith("#"):
+                    line += "?key=" + KEY
+                elif line.startswith("#EXT-X-MAP:"):
+                    line = line.replace('init.mp4"', 'init.mp4?key=' + KEY + '"')
+                out.append(line)
+                if line == "#EXTM3U":
+                    out.append("#EXT-X-START:TIME-OFFSET=0")  # 切り分け中でも最初から再生する
+            return self.send(200, ("\n".join(out) + "\n").encode("utf-8"), "application/vnd.apple.mpegurl")
+        ctype = "video/mp4" if parts[3].endswith(".mp4") else "video/iso.segment"
+        with open(f, "rb") as fp:
+            return self.send(200, fp.read(), ctype, cache=True)
+
     def authorized(self, q):
         return hmac.compare_digest(q.get("key", [""])[0].encode(), KEY.encode())
 
@@ -316,7 +588,10 @@ class Handler(BaseHTTPRequestHandler):
             if not self.authorized(q):
                 return self.send_json({"error": "鍵が違います"}, 403)
             if u.path == "/api/roots":
-                return self.send_json([{"name": r["name"], "ok": os.path.isdir(r["path"])} for r in ROOTS])
+                return self.send_json([{"name": r["name"], "ok": os.path.isdir(r["path"]), "upload": r.get("upload", False)}
+                                       for r in ROOTS])
+            if u.path == "/api/folders":
+                return self.send_json({"folders": list_upload_folders(), "exts": UPLOAD_EXT})
             if u.path == "/api/list":
                 r = list_dir(arg("root", "0"), arg("dir"))
                 return self.send_json(r) if r is not None else self.send_json({"error": "フォルダがありません"}, 404)
@@ -328,6 +603,14 @@ class Handler(BaseHTTPRequestHandler):
                 size = min(SIZES, key=lambda s: abs(s - size))  # 決まった大きさだけ作る（保存する種類を増やさない）
                 data = thumb_bytes(arg("root", "0"), arg("p"), size)
                 return self.send(200, data, "image/jpeg", cache=True) if data else self.send_json({"error": "写真がありません"}, 404)
+            if u.path == "/vthumb":
+                data = video_thumb(arg("root", "0"), arg("p"))
+                return self.send(200, data, "image/jpeg", cache=True) if data else self.send_json({"error": "作れません"}, 404)
+            if u.path == "/api/hls":
+                hid, state = hls_start(arg("root", "0"), arg("p"))
+                return self.send_json({"state": state, "url": f"/hls/{hid}/index.m3u8" if hid else None})
+            if u.path.startswith("/hls/"):
+                return self.send_hls(u.path)
             if u.path == "/video":
                 p = safe_path(arg("root", "0"), arg("p"))
                 ctype = p and video_type(p)
@@ -344,11 +627,28 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def read_json(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return json.loads(self.rfile.read(n) or b"{}")
+
     def do_POST(self):
         u = urlparse(self.path)
         q = parse_qs(u.query)
+        arg = lambda name, default="": q.get(name, [default])[0]
         if not self.authorized(q):
             return self.send_json({"error": "鍵が違います"}, 403)
+        try:
+            if u.path == "/api/upload":
+                if self.headers.get("Content-Type", "").startswith("multipart/form-data"):
+                    return self.receive_form(arg("folder"))  # iPhoneの「ショートカット」から
+                return self.receive_upload(arg("folder"), arg("name"))
+            if u.path == "/api/move":
+                return self.move_files(self.read_json())
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return  # iPhone側で送るのをやめた
+        except Exception as e:
+            log(f"エラー {u.path}: {e!r}")
+            return self.send_json({"error": str(e)}, 500)
         if u.path == "/api/shutdown":
             cmd = ["shutdown", "/s", "/t", str(SHUTDOWN_SEC), "/c", "iPhoneのフォトリールから電源オフが指示されました"]
         elif u.path == "/api/shutdown/cancel":
@@ -363,6 +663,88 @@ class Handler(BaseHTTPRequestHandler):
         ok = r.returncode == 0 or u.path.endswith("/cancel")
         self.send_json({"ok": ok, "seconds": SHUTDOWN_SEC}, 200 if ok else 500)
 
+    def receive_upload(self, folder, name):
+        """フォトリールのページから送られた1ファイル（中身そのものが本文）を、保存先のフォルダに元の名前のまま保存する"""
+        size = int(self.headers.get("Content-Length") or -1)
+        if size < 0:
+            return self.send_json({"error": "大きさがわかりません"}, 411)
+        d, folder = upload_folder(folder)
+        tmp, left = os.path.join(d, secrets.token_hex(8) + ".part"), size  # .part = 受け取り中（写真としては見せない）
+        try:
+            with open(tmp, "wb") as f:
+                while left > 0:
+                    chunk = self.rfile.read(min(1 << 20, left))
+                    if not chunk:
+                        raise ConnectionAbortedError("途中で切れました")
+                    f.write(chunk)
+                    left -= len(chunk)
+            r = store(d, tmp, name)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        return self.send_json({**r, "folder": folder}, 415 if "error" in r else 200)
+
+    def receive_form(self, folder):
+        """iPhoneの「ショートカット」から、フォーム形式で送られた写真を保存する。
+        フォームの項目: folder（フォルダ名。URLの ?folder= でもよい）、file（写真。いくつでも）"""
+        size = int(self.headers.get("Content-Length") or -1)
+        if size < 0:
+            return self.send_json({"error": "大きさがわかりません"}, 411)
+        if size > MAX_FORM:
+            self.rfile.read(size)
+            return self.send_json({"error": "一度に送る量が多すぎます"}, 413)
+        body = self.rfile.read(size)
+        # メールと同じ「部品に分かれた形式」なので、メール用の部品で読み解く
+        head = b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n"
+        msg = email.message_from_bytes(head + body, policy=email.policy.HTTP)
+        files = []
+        for part in msg.iter_parts():
+            field = part.get_param("name", header="content-disposition") or ""
+            data = part.get_payload(decode=True) or b""
+            if part.get_filename() is not None or field == "file":
+                files.append((part.get_filename() or field, data))
+            elif field == "folder":
+                folder = data.decode("utf-8", "replace").strip()
+        if not files:
+            return self.send_json({"error": "写真が入っていません"}, 400)
+        d, folder = upload_folder(clean_name(folder) or time.strftime("%Y-%m-%d"))  # 名前が無ければ今日の日付
+        saved, skipped, errors = [], 0, []
+        for name, data in files:
+            tmp = os.path.join(d, secrets.token_hex(8) + ".part")
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                r = store(d, tmp, name)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            if "error" in r:
+                errors.append(r["error"])
+            elif r.get("skipped"):
+                skipped += 1
+            else:
+                saved.append(r["name"])
+        log(f"ショートカットから受信 {folder}: 保存 {len(saved)}・済み {skipped}・失敗 {len(errors)}")
+        return self.send_json({"ok": not errors, "folder": folder, "saved": saved, "skipped": skipped, "errors": errors},
+                              200 if not errors else 415)
+
+    def move_files(self, body):
+        """保存先の中の写真・動画を、別のフォルダ（無ければ作る）へ移す"""
+        to = clean_name(body.get("to"))
+        if not to:
+            return self.send_json({"error": "フォルダ名が使えません"}, 400)
+        d, _ = upload_folder(to)
+        moved = 0
+        for rel in body.get("files", []):
+            src = safe_path(0, rel)  # 0 番目 = 保存先。その外のファイルは動かさない
+            if not src or not os.path.isfile(src) or os.path.normcase(os.path.dirname(src)) == os.path.normcase(d):
+                continue
+            with _save_lock:
+                dst = free_path(d, os.path.basename(src))
+                os.rename(src, dst)
+            moved += 1
+        log(f"移動 {moved}件 → {to}")
+        return self.send_json({"ok": True, "moved": moved, "to": to})
 
 def main():
     port = int(cfg["port"])

@@ -208,7 +208,9 @@
     touch-action: none;
     user-select: none; -webkit-user-select: none;
   }
-  .stage { position: absolute; inset: 0; }
+  .stage { position: absolute; inset: 0; transform-origin: 0 0; }
+  /* 拡大（ダブルタップで切り替えたとき）だけ、なめらかに動かす。指で動かしている間は指にぴったり付いてくる */
+  .stage.zoom-anim { transition: transform .25s ease; }
   .layer {
     position: absolute; inset: 0; width: 100%; height: 100%; max-width: none;
     object-fit: contain;
@@ -238,12 +240,30 @@
   .hud-top {
     top: 0;
     padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    padding-bottom: 24px;
+    background: linear-gradient(to bottom, rgba(0,0,0,.7) 70%, transparent);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .top-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
     padding-left: max(16px, env(safe-area-inset-left, 0px));
     padding-right: max(16px, env(safe-area-inset-right, 0px));
-    padding-bottom: 30px;
-    background: linear-gradient(to bottom, rgba(0,0,0,.6), transparent);
-    display: flex; align-items: center; justify-content: space-between; gap: 12px;
   }
+  /* 写真の一覧（横一列）。指で横にすべらせて、タップでその写真へ飛ぶ */
+  .strip {
+    display: flex; gap: 4px; overflow-x: auto; overflow-y: hidden;
+    -webkit-overflow-scrolling: touch; touch-action: pan-x; /* プレイヤー全体は指の操作を止めているので、ここだけ横スクロールを許す */
+    padding: 2px max(16px, env(safe-area-inset-left, 0px));
+    scrollbar-width: none;
+  }
+  .strip::-webkit-scrollbar { display: none; }
+  .strip button {
+    flex: none; width: 52px; height: 52px; padding: 0; border-radius: 6px; overflow: hidden;
+    border: 2px solid transparent; background: #222; opacity: .6;
+  }
+  .strip button.cur { border-color: var(--accent); opacity: 1; }
+  .strip img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+  #player.vm .strip { display: none; }
   .counter { font-variant-numeric: tabular-nums; font-size: 14px; opacity: .9; }
   .hud-bottom {
     bottom: 0;
@@ -273,7 +293,7 @@
     width: 70%; height: 100%; max-width: none; object-fit: contain; background: #000;
   }
   #player.split .stage, #player.split .hud { right: 70%; }
-  #player.split .hud-top { padding-right: 10px; }
+  #player.split .top-row { padding-right: 10px; }
   #player.split .hud-bottom { padding-left: 8px; padding-right: 8px; }
   #player.split .controls { gap: 12px; }
   #player.split .sec-badge { display: none; }
@@ -372,9 +392,20 @@
   .album .aname { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .album .acount { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 1.2em; }
   .folder .fcount { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  /* フォルダごと選ぶ丸いボタン（アルバム表示は表紙の右上、リスト表示は右端） */
+  .fsel-wrap { position: relative; min-width: 0; display: flex; flex-direction: column; }
+  .fsel-wrap > .folder { padding-right: 48px; }
+  .fsel {
+    position: absolute; top: 6px; right: 6px; width: 32px; height: 32px; padding: 0; border-radius: 50%;
+    display: grid; place-items: center; font-size: 15px; font-weight: 700;
+    background: rgba(0,0,0,.5); border: 2px solid rgba(255,255,255,.9); color: transparent;
+  }
+  .folders .fsel { top: 50%; transform: translateY(-50%); background: transparent; border-color: var(--muted); }
+  .fsel[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .fsel-wrap:has(.fsel[aria-pressed="true"]) .cover { outline: 3px solid var(--accent); outline-offset: -3px; }
   .pc-heading { font-size: 14px; color: var(--muted); margin: 18px 0 8px; font-weight: 700; }
   .pc-grid .thumb { padding: 0; border: 2px solid transparent; }
-  .vthumb video { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; pointer-events: none; }
+  .vthumb video, .vthumb img { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; pointer-events: none; }
   .vthumb .vname {
     position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 4px;
     font-size: 10px; line-height: 1.3; color: #fff; text-align: left;
@@ -406,14 +437,73 @@
     background: rgba(255,255,255,.1); color: #fff; font-size: 14px;
   }
   .video-view .pip-msg a { color: var(--accent); font-weight: 700; }
-  .pc-grid .thumb[aria-pressed="true"] { border-color: var(--accent); }
-  .pc-grid .thumb[aria-pressed="true"]::after {
-    content: "✓"; position: absolute; top: 4px; right: 4px;
-    width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center;
-    background: var(--accent); color: var(--accent-ink); font-size: 13px; font-weight: 700;
+  /* PCの写真の一覧：写真のタップで大きく表示、右上の丸で選ぶ */
+  .pc-grid .thumb.sel { border-color: var(--accent); }
+  .thumb .open {
+    position: absolute; inset: 0; width: 100%; height: 100%; padding: 0;
+    border: none; border-radius: 0; background: none;
   }
+  .thumb .tsel {
+    position: absolute; top: 0; right: 0; width: 38px; height: 38px; padding: 0;
+    border: none; border-radius: 0; background: none; display: grid; place-items: center;
+  }
+  .thumb .tsel::before {
+    content: ""; width: 22px; height: 22px; box-sizing: border-box; border-radius: 50%;
+    border: 2px solid #fff; background: rgba(0,0,0,.35); box-shadow: 0 0 3px rgba(0,0,0,.5);
+    display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--accent-ink);
+  }
+  .thumb.sel .tsel::before { content: "✓"; background: var(--accent); border-color: var(--accent); }
+
+  /* 写真を大きく表示する画面（iPhoneの写真アプリのように、横にめくって順に見る） */
+  .pv {
+    position: fixed; inset: 0; z-index: 70; background: #000; color: #fff;
+    overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  .pv-track { position: absolute; inset: 0; }
+  .pv-track.anim { transition: transform .25s ease; }
+  .pv-slide { position: absolute; top: 0; width: 100%; height: 100%; overflow: hidden; }
+  .pv-slide img {
+    width: 100%; height: 100%; max-width: none; object-fit: contain; display: block;
+    transform-origin: 0 0; pointer-events: none;
+  }
+  .pv-slide img.anim { transition: transform .25s ease; }
+  .pv-top {
+    position: absolute; top: 0; left: 0; right: 0;
+    display: flex; align-items: center; gap: 12px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) 28px max(16px, env(safe-area-inset-left, 0px));
+    background: linear-gradient(to bottom, rgba(0,0,0,.65), transparent);
+    transition: opacity .2s ease;
+  }
+  .pv.ui-hidden .pv-top { opacity: 0; pointer-events: none; }
+  .pv-count { flex: 1; text-align: center; font-size: 15px; font-variant-numeric: tabular-nums; }
+  #pvSel { min-width: 92px; background: rgba(255,255,255,.12); border-color: rgba(255,255,255,.25); color: #fff; }
+  #pvSel[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
   .sheet-msg { color: var(--muted); text-align: center; margin: 32px 0; }
   .power-row { display: flex; gap: 10px; flex-wrap: wrap; }
+  /* スマホの写真をPCに保存 */
+  /* 送るリストの行の、フォルダ名を入れる欄 */
+  .queue .qinput {
+    flex: 1; min-width: 0; font: inherit; font-size: 16px; /* 16px未満だとiPhoneが勝手に拡大する */
+    background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
+  }
+  .queue .qinput:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
+  .queue li { flex-wrap: wrap; }
+  .queue .qnote { flex-basis: 100%; margin: 0; font-size: 12px; color: var(--accent); }
+  .queue li.warn .qinput { border-color: var(--accent); }
+  #sendBar { width: 100%; height: 10px; accent-color: var(--accent); }
+  #sendMsg { margin: 0; white-space: pre-line; font-variant-numeric: tabular-nums; }
+  .btn.primary-pick.busy, .start.busy { opacity: .45; pointer-events: none; }
+  /* 送るリスト（フォルダごとの1行） */
+  .queue { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .queue li {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 8px 12px;
+  }
+  .queue .qname { flex: 1; min-width: 0; font-weight: 700; word-break: break-all; }
+  .queue .qinfo { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; flex: none; }
+  .queue li.done .qinfo { color: var(--accent); }
+  .queue button { padding: 6px 10px; font-size: 13px; flex: none; }
+  #sendGo { font-size: 16px; padding: 14px; }
   .danger-btn { border-color: var(--danger); color: var(--danger); font-weight: 700; }
 
   @media (prefers-reduced-motion: reduce) {
@@ -445,6 +535,34 @@
     <p class="hint" style="margin:0">選ぶ画面の「アルバム」タブで、アルバムごとに写真を開けます。</p>
     <div id="sampleNote" class="sample-note">いま並んでいるのはお試し用のサンプル画像です。写真を選ぶと入れ替わります。</div>
     <div id="grid" class="grid" aria-live="polite"></div>
+  </section>
+
+  <!-- スマホの写真をPCに保存（PCのサーバーから開いたときだけ表示） -->
+  <section aria-labelledby="h-send" id="pcSend" hidden>
+    <h2 id="h-send">スマホの写真をPCに保存</h2>
+    <p class="hint" style="margin:0">アルバムごとにフォルダを分けて、まとめてPCの「ピクチャ\フォトリール」に保存します。</p>
+    <ol class="hint" style="margin:0; padding-left:1.4em">
+      <li>「写真を選んでリストに追加」→ 選ぶ画面の「アルバム」タブでアルバムを開き、写真を選ぶ</li>
+      <li>リストに増えた行に、フォルダ名（アルバム名など）を入れる（空なら今日の日付）</li>
+      <li>アルバムの数だけ 1〜2 をくり返し、最後に「まとめてPCに送る」</li>
+    </ol>
+    <p class="hint" style="margin:0">アルバムを丸ごと送るなら、「写真」アプリでアルバムを開き「選択」→「すべてを選択」→ 共有 →「PCに送る」（ショートカット）が楽です。</p>
+    <datalist id="sendFolders"></datalist>
+    <div class="pick-row">
+      <label class="btn primary-pick" id="sendPick">
+        <span>＋ 写真を選んでリストに追加</span>
+        <input id="sendInput" type="file" accept="image/*,video/*" multiple>
+      </label>
+    </div>
+    <ul class="queue" id="sendQueue" aria-live="polite"></ul>
+    <button id="sendGo" class="start" type="button" hidden>まとめてPCに送る</button>
+    <div id="sendProgress" hidden>
+      <progress id="sendBar" max="1" value="0"></progress>
+      <p class="hint" id="sendMsg"></p>
+    </div>
+    <div class="power-row" id="sendDone" hidden>
+      <button id="sendOpen" type="button">送った写真を見る</button>
+    </div>
   </section>
 
   <section aria-labelledby="h-sec">
@@ -551,7 +669,20 @@
   <div class="sheet-body" id="pcBody"></div>
   <div class="sheet-foot" id="pcFoot" hidden>
     <button id="pcAll" type="button">写真をすべて選ぶ</button>
+    <button id="pcMove" type="button" hidden disabled>移動</button>
     <button id="pcAdd" class="start" type="button" disabled>追加する</button>
+  </div>
+</div>
+
+<!-- PCの写真を大きく表示する画面。横にスワイプで前後の写真、2本指・ダブルタップで拡大、下へスワイプで閉じる -->
+<div id="pv" class="pv" hidden role="dialog" aria-label="写真を大きく表示">
+  <div class="pv-track" id="pvTrack"></div>
+  <div class="pv-top">
+    <button class="icon-btn close-btn" id="pvClose" type="button" aria-label="閉じる">
+      <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
+    </button>
+    <span class="pv-count" id="pvCount"></span>
+    <button id="pvSel" type="button" aria-pressed="false">選ぶ</button>
   </div>
 </div>
 
@@ -587,10 +718,14 @@
   <!-- 写真スライドの横に並べてくり返し再生する動画（PCの動画から「写真スライドと並べる」を選んだとき） -->
   <video id="sideVideo" class="side-video" controls playsinline loop></video>
   <div class="hud hud-top">
-    <span class="counter" id="counter">1 / 1</span>
-    <button class="icon-btn close-btn" id="closeBtn" type="button" aria-label="閉じる">
-      <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
-    </button>
+    <div class="top-row">
+      <span class="counter" id="counter">1 / 1</span>
+      <button class="icon-btn close-btn" id="closeBtn" type="button" aria-label="閉じる">
+        <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
+      </button>
+    </div>
+    <!-- 写真の一覧（横一列）。タップでその写真へ飛ぶ -->
+    <div class="strip" id="strip" aria-label="写真の一覧"></div>
   </div>
   <!-- 動画モード用：作った動画の進み具合と、全画面再生ボタン -->
   <div class="hud vm-panel" id="vmPanel" hidden>
@@ -871,6 +1006,8 @@
     player.style.setProperty("--fade", fadeMs + "ms");
     secBadge.textContent = `1枚 ${formatSec(getSec())}`;
     layers.forEach((l) => { l.classList.remove("on", "kb"); l.removeAttribute("src"); });
+    resetZoom(false);
+    buildStrip();
     player.hidden = false;
     document.body.style.overflow = "hidden";
     // パソコンでは本物の全画面にする（iPhoneは非対応なので失敗しても無視）
@@ -899,6 +1036,8 @@
       sideVideo.load(); // 読み込み途中の通信も止める
     }
     player.hidden = true;
+    resetZoom(false);
+    strip.innerHTML = ""; // 一覧の画像を手放す
     document.body.style.overflow = "";
     try { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); } catch (e) {}
     layers.forEach((l) => { l.classList.remove("on", "kb"); l.removeAttribute("src"); });
@@ -906,6 +1045,8 @@
 
   async function show(p) {
     pos = p;
+    resetZoom(false); // 写真が変わったら拡大をもとに戻す
+    markStrip();
     const it = items[order[pos]];
     const back = 1 - front;
     const img = layers[back];
@@ -934,7 +1075,7 @@
   function next(manual) {
     if (pos + 1 >= order.length) {
       if (loopSel.value === "loop") {
-        if (orderSel.value === "shuffle" && !manual) order = shuffle(order);
+        if (orderSel.value === "shuffle" && !manual) { order = shuffle(order); buildStrip(); }
         show(0);
       } else if (!manual) {
         finished = true;
@@ -973,7 +1114,7 @@
   function tick() {
     if (!playing) return;
     const now = performance.now();
-    elapsed += now - lastTs;
+    if (zs === 1) elapsed += now - lastTs; // 拡大して見ている間は、次の写真へ進まない
     lastTs = now;
     if (elapsed >= getSec() * 1000) next(false);
   }
@@ -1205,20 +1346,162 @@
     flash.t = setTimeout(() => (toast.hidden = true), 1600);
   }
 
-  // ===== タップ・スワイプ操作 =====
-  let downX = 0, downY = 0, downT = 0;
-  $("stage").addEventListener("pointerdown", (e) => { downX = e.clientX; downY = e.clientY; downT = Date.now(); });
-  $("stage").addEventListener("pointerup", (e) => {
-    const dx = e.clientX - downX, dy = e.clientY - downY;
-    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) {
-      // 左にスワイプ → 次、右にスワイプ → 前
-      dx < 0 ? next(true) : prev();
-    } else if (Math.abs(dy) > 90 && dy > 0) {
-      stop(); // 下にスワイプで閉じる
-    } else if (Date.now() - downT < 400) {
-      toggleHud(); // タップ1回で消える／もう1回で出る
+  // ===== 写真の一覧（横一列） =====
+  // 操作パネル（タップで出し入れ）の上の段に、再生する順で並べる。タップでその写真へ飛ぶ
+  const strip = $("strip");
+  let stripTouchedAt = 0; // 一覧を指で動かした時刻（動かしている最中は、勝手に今の写真の位置へ戻さない）
+  function buildStrip() {
+    strip.innerHTML = "";
+    order.forEach((idx, i) => {
+      const it = items[idx];
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("aria-label", `${i + 1}枚目を表示`);
+      const img = document.createElement("img");
+      img.loading = "lazy"; // 画面に見えてから読み込む（写真が何百枚あっても重くならないように）
+      img.decoding = "async"; img.alt = "";
+      img.src = it.thumb || it.url;
+      b.appendChild(img);
+      b.addEventListener("click", () => {
+        if (i !== pos) show(i);
+        elapsed = 0; finished = false;
+      });
+      strip.appendChild(b);
+    });
+  }
+  // 今の写真に印を付けて、一覧のまん中に来るよう動かす
+  function markStrip(force) {
+    const cur = strip.children[pos];
+    strip.querySelector(".cur")?.classList.remove("cur");
+    if (!cur) return;
+    cur.classList.add("cur");
+    if (!force && (player.classList.contains("hud-hidden") || Date.now() - stripTouchedAt < 3000)) return;
+    strip.scrollLeft = cur.offsetLeft - strip.clientWidth / 2 + cur.offsetWidth / 2;
+  }
+  ["pointerdown", "scroll"].forEach((t) => strip.addEventListener(t, () => (stripTouchedAt = Date.now()), { passive: true }));
+
+  // ===== 拡大（2本指で広げる・ダブルタップ） =====
+  // stage（写真の層）を拡大・移動する。zs＝倍率、zx・zy＝ずらす量（ピクセル）
+  const stage = $("stage");
+  const ZOOM_MAX = 6, ZOOM_TAP = 2.5;
+  let zs = 1, zx = 0, zy = 0;
+  function applyZoom(anim) {
+    stage.classList.toggle("zoom-anim", !!anim);
+    stage.style.transform = zs === 1 ? "" : `translate(${zx}px, ${zy}px) scale(${zs})`;
+  }
+  // 写真が画面の外へ行きすぎないよう、ずらす量を抑える
+  function clampZoom() {
+    zs = Math.min(ZOOM_MAX, Math.max(1, zs));
+    const w = stage.clientWidth, h = stage.clientHeight;
+    zx = Math.min(0, Math.max(w - w * zs, zx));
+    zy = Math.min(0, Math.max(h - h * zs, zy));
+  }
+  // (x, y) の点を中心に、倍率 s にする
+  function zoomAt(s, x, y, anim) {
+    zx = x - (s * (x - zx)) / zs;
+    zy = y - (s * (y - zy)) / zs;
+    zs = s;
+    clampZoom();
+    applyZoom(anim);
+  }
+  function resetZoom(anim) { zs = 1; zx = 0; zy = 0; applyZoom(anim); }
+
+  // ===== タップ・スワイプ・拡大の操作 =====
+  // 1本指：スワイプで前後・下へで閉じる（拡大中は写真を動かす）。2本指：広げて拡大・つまんで縮小。
+  // タップ1回：操作パネルの出し入れ。すばやく2回タップ：その場所を拡大／もとに戻す
+  const pts = new Map(); // いま画面に触れている指（id → 位置）
+  let downX = 0, downY = 0, downT = 0, moved = false;
+  let gesture = null;    // pinch（2本指） / pan（拡大中に1本指で動かす） / null（ふつう）
+  let tapTimer = 0, lastTapT = 0, lastTapX = 0, lastTapY = 0;
+  // 指の位置を stage の左上からの位置にする
+  const local = (e) => ({ x: e.clientX - stage.offsetLeft, y: e.clientY - stage.offsetTop });
+  function startPinch() {
+    const [a, b] = [...pts.values()];
+    gesture = { type: "pinch", s0: zs, x0: zx, y0: zy,
+      mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, d0: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
+  }
+  function startPan(p) { gesture = { type: "pan", sx: p.x, sy: p.y, x0: zx, y0: zy }; }
+
+  stage.addEventListener("pointerdown", (e) => {
+    const p = local(e);
+    pts.set(e.pointerId, p);
+    if (pts.size === 1) {
+      downX = e.clientX; downY = e.clientY; downT = Date.now(); moved = false;
+      gesture = null;
+      if (zs > 1) startPan(p);
+    } else if (pts.size === 2) {
+      clearTimeout(tapTimer);
+      startPinch();
     }
   });
+  stage.addEventListener("pointermove", (e) => {
+    if (!pts.has(e.pointerId)) return;
+    const p = local(e);
+    pts.set(e.pointerId, p);
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) moved = true;
+    if (gesture?.type === "pinch" && pts.size >= 2) {
+      const [a, b] = [...pts.values()];
+      const g = gesture;
+      const s = Math.min(ZOOM_MAX, Math.max(1, g.s0 * Math.hypot(a.x - b.x, a.y - b.y) / g.d0));
+      // 指を置いたときに2本の指の間にあった写真の点が、いまの2本の指の間に来るようにする
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      zx = mx - (s * (g.mx - g.x0)) / g.s0;
+      zy = my - (s * (g.my - g.y0)) / g.s0;
+      zs = s;
+      clampZoom();
+      applyZoom(false);
+    } else if (gesture?.type === "pan") {
+      zx = gesture.x0 + p.x - gesture.sx;
+      zy = gesture.y0 + p.y - gesture.sy;
+      clampZoom();
+      applyZoom(false);
+    }
+  });
+  function pointerEnd(e) {
+    if (!pts.delete(e.pointerId)) return;
+    if (gesture?.type === "pinch") {
+      // 1本だけ指を離したら、残った指で写真を動かせるようにする
+      if (pts.size === 1) { if (zs > 1) startPan([...pts.values()][0]); else gesture = { type: "done" }; }
+      else if (pts.size === 0) { if (zs < 1.05) resetZoom(true); gesture = null; }
+      return; // 2本指の操作のあとは、タップやスワイプとして扱わない
+    }
+    if (pts.size > 0 || gesture?.type === "done") { if (!pts.size) gesture = null; return; }
+    const wasPan = gesture?.type === "pan";
+    gesture = null;
+    if (e.type === "pointercancel") return;
+    const dx = e.clientX - downX, dy = e.clientY - downY;
+    if (!wasPan && Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) {
+      // 左にスワイプ → 次、右にスワイプ → 前
+      dx < 0 ? next(true) : prev();
+    } else if (!wasPan && Math.abs(dy) > 90 && dy > 0) {
+      stop(); // 下にスワイプで閉じる
+    } else if (!moved && Date.now() - downT < 400) {
+      onTap(local(e));
+    }
+  }
+  stage.addEventListener("pointerup", pointerEnd);
+  stage.addEventListener("pointercancel", pointerEnd);
+
+  function onTap(p) {
+    const now = Date.now();
+    if (now - lastTapT < 300 && Math.hypot(p.x - lastTapX, p.y - lastTapY) < 40) {
+      // ダブルタップ：拡大していなければその場所を拡大、拡大中ならもとに戻す
+      clearTimeout(tapTimer);
+      lastTapT = 0;
+      if (zs > 1) resetZoom(true);
+      else { zoomAt(ZOOM_TAP, p.x, p.y, true); flash("拡大中は次の写真へ進みません"); }
+      return;
+    }
+    lastTapT = now; lastTapX = p.x; lastTapY = p.y;
+    // ダブルタップかどうかわかるまで少し待ってから、操作パネルを出し入れする
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(() => {
+      toggleHud();
+      if (!player.classList.contains("hud-hidden")) markStrip(true); // 一覧を出したら、今の写真の位置を見せる
+    }, 280);
+  }
+  // iPhoneのSafariが、ページ全体を拡大してしまわないようにする
+  player.addEventListener("gesturestart", (e) => e.preventDefault());
 
   playBtn.addEventListener("click", () => {
     if (finished) { show(0); elapsed = 0; finished = false; }
@@ -1250,10 +1533,11 @@
     return r.json();
   }
   const pcSheet = $("pcSheet"), pcBody = $("pcBody"), pcTitle = $("pcTitle"), pcBack = $("pcBack");
-  const pcFoot = $("pcFoot"), pcAll = $("pcAll"), pcAdd = $("pcAdd");
+  const pcFoot = $("pcFoot"), pcAll = $("pcAll"), pcAdd = $("pcAdd"), pcMove = $("pcMove");
   const pcVideo = $("pcVideo"), pcVideoEl = $("pcVideoEl");
   let pcRoots = [], pcRoot = -1, pcDir = "";  // いま開いている場所（pcRoot が -1 のときは最初の画面）
   let pcImages = [], pcSelected = new Set();
+  let pcDirs = [], pcDirSel = new Set(); // 今のフォルダの中のフォルダと、その中から「フォルダごと」選んだもの
   // 動画の小さなプレビューは、画面に見えてから読み込む（一度に何本も読み込まないように）
   // （アルバムの表紙も同じ仕組みで、見えてから中身を問い合わせる。そのときは要素に付けた _load を呼ぶ）
   const pcLazy = "IntersectionObserver" in window ? new IntersectionObserver((entries) => entries.forEach((e) => {
@@ -1320,11 +1604,7 @@
           img.onload = () => icon.remove();
           cover.appendChild(img);
         } else if (r.kind === "video") {
-          const v = document.createElement("video");
-          v.muted = true; v.playsInline = true; v.preload = "metadata";
-          v.src = pcUrl("/video", { root, p: r.cover }) + "#t=0.5"; // 0.5秒目の絵を表紙にする
-          v.addEventListener("loadeddata", () => icon.remove(), { once: true });
-          cover.appendChild(v);
+          cover.appendChild(pcVideoPoster(root, r.cover, () => icon.remove()));
         }
       } catch (e) { c.textContent = ""; }
     };
@@ -1332,8 +1612,26 @@
     return b;
   }
 
+  // 動画のプレビュー：PCが作った静止画（1秒目のコマ）。PCで作れないときは、これまでどおり動画の0.5秒目を出す。
+  // （動画のままプレビューすると、動画ごとにPCとの通信がつながったままになり、本編の読み込みが順番待ちになることがある）
+  function pcVideoPoster(root, path, onload) {
+    const img = document.createElement("img");
+    img.alt = ""; img.loading = "lazy"; img.decoding = "async";
+    img.src = pcUrl("/vthumb", { root, p: path });
+    if (onload) img.addEventListener("load", onload, { once: true });
+    img.addEventListener("error", () => {
+      const v = document.createElement("video");
+      v.muted = true; v.playsInline = true; v.preload = "metadata";
+      v.src = pcUrl("/video", { root, p: path }) + "#t=0.5";
+      if (onload) v.addEventListener("loadeddata", onload, { once: true });
+      img.replaceWith(v);
+    }, { once: true });
+    return img;
+  }
+
   // フォルダを今の表示方法で並べる。items: { name, dir, note, disabled, onClick }
-  function pcFolderList(root, items) {
+  // selectable のときは、フォルダごと選ぶ丸いボタンも付ける（タップで中の写真をまとめて選ぶ）
+  function pcFolderList(root, items, selectable) {
     const list = document.createElement("div");
     list.className = pcView === "album" ? "albums" : "folders";
     items.forEach((it) => {
@@ -1341,7 +1639,21 @@
         ? pcAlbumButton(it.name, it.disabled ? null : root(it), it.dir, it.note, it.onClick)
         : pcFolderButton(it.name, it.note, it.onClick);
       b.disabled = !!it.disabled;
-      list.appendChild(b);
+      if (!selectable) return list.appendChild(b);
+      const wrap = document.createElement("div");
+      wrap.className = "fsel-wrap";
+      const sel = document.createElement("button");
+      sel.type = "button"; sel.className = "fsel"; sel.textContent = "✓";
+      sel.setAttribute("aria-label", `「${it.name}」の写真をすべて選ぶ`);
+      sel.setAttribute("aria-pressed", String(pcDirSel.has(it.dir)));
+      sel.addEventListener("click", () => {
+        const on = !pcDirSel.has(it.dir);
+        on ? pcDirSel.add(it.dir) : pcDirSel.delete(it.dir);
+        sel.setAttribute("aria-pressed", String(on));
+        syncPcFoot();
+      });
+      wrap.append(b, sel);
+      list.appendChild(wrap);
     });
     return list;
   }
@@ -1382,7 +1694,7 @@
     pcRoot = root; pcDir = dir;
     pcTitle.textContent = pcRoots[root].name + (dir ? " / " + dir : "");
     pcBack.hidden = false; pcFoot.hidden = true;
-    pcImages = []; pcSelected = new Set();
+    pcImages = []; pcSelected = new Set(); pcDirs = []; pcDirSel = new Set();
     pcLazy?.disconnect();
     pcMessage("読み込んでいます…");
     try {
@@ -1392,10 +1704,11 @@
       if (!r.dirs.length && !r.videos.length && !r.images.length) return pcMessage("写真や動画はありません");
 
       if (r.dirs.length) {
+        pcDirs = r.dirs.map((d) => d.path);
         pcBody.appendChild(pcViewToggle());
         pcBody.appendChild(pcFolderList(() => root, r.dirs.map((d) => ({
           name: d.name, dir: d.path, note: "", onClick: () => pcOpen(root, d.path),
-        }))));
+        })), true));
       }
 
       if (r.videos.length) {
@@ -1403,18 +1716,13 @@
         const g = document.createElement("div");
         g.className = "grid pc-grid";
         r.videos.forEach((v) => {
-          const src = pcUrl("/video", { root, p: v.path });
           const b = document.createElement("button");
           b.type = "button"; b.className = "thumb vthumb";
           b.setAttribute("aria-label", `${v.name} を再生`);
-          const el = document.createElement("video");
-          el.muted = true; el.playsInline = true; el.preload = "metadata";
-          el.dataset.src = src + "#t=0.5"; // 0.5秒目の絵をプレビューにする
-          if (pcLazy) pcLazy.observe(el); else el.src = el.dataset.src;
           const name = document.createElement("span");
           name.className = "vname"; name.textContent = v.name;
-          b.append(el, name);
-          b.addEventListener("click", () => pcPlay(src));
+          b.append(pcVideoPoster(root, v.path), name);
+          b.addEventListener("click", () => pcPlay({ ...v, root }));
           g.appendChild(b);
         });
         pcBody.appendChild(g);
@@ -1425,46 +1733,89 @@
         pcBody.appendChild(pcHeading(`写真 ${r.images.length}枚`));
         const g = document.createElement("div");
         g.className = "grid pc-grid";
+        // 1枚分：写真のタップで大きく表示、右上の丸のタップで選ぶ／外す
         pcImages.forEach((im, i) => {
-          const b = document.createElement("button");
-          b.type = "button"; b.className = "thumb pick";
-          b.setAttribute("aria-pressed", "false");
-          b.setAttribute("aria-label", `写真 ${i + 1}`);
+          const w = document.createElement("div");
+          w.className = "thumb pick";
+          const open = document.createElement("button");
+          open.type = "button"; open.className = "open";
+          open.setAttribute("aria-label", `写真 ${i + 1} を大きく表示`);
           const img = document.createElement("img");
           img.loading = "lazy"; img.alt = ""; img.src = pcUrl("/img", { root, p: im.path, w: 300 });
-          b.appendChild(img);
-          b.addEventListener("click", () => {
-            const on = !pcSelected.has(im.path);
-            on ? pcSelected.add(im.path) : pcSelected.delete(im.path);
-            b.setAttribute("aria-pressed", String(on));
-            syncPcFoot();
-          });
-          g.appendChild(b);
+          open.appendChild(img);
+          open.addEventListener("click", () => pvOpenAt(i));
+          const sel = document.createElement("button");
+          sel.type = "button"; sel.className = "tsel";
+          sel.setAttribute("aria-label", `写真 ${i + 1} を選ぶ`);
+          sel.addEventListener("click", () => pcToggle(i));
+          w.append(open, sel);
+          setPick(w, false);
+          g.appendChild(w);
         });
         pcBody.appendChild(g);
-        pcFoot.hidden = false;
-        syncPcFoot();
       }
+      if (r.dirs.length || r.images.length) { pcFoot.hidden = false; syncPcFoot(); }
       pcBody.scrollTop = 0;
     } catch (e) { pcMessage(e.message); }
   }
 
+  // 写真の選ぶ／外すの見た目を合わせる（一覧の枠と右上の丸）
+  function setPick(w, on) {
+    w.classList.toggle("sel", on);
+    w.querySelector(".tsel").setAttribute("aria-pressed", String(on));
+  }
+  // i 枚目の写真を選ぶ／外す（一覧の丸と、大きく表示した画面の「選ぶ」から使う）
+  function pcToggle(i) {
+    const im = pcImages[i];
+    const on = !pcSelected.has(im.path);
+    on ? pcSelected.add(im.path) : pcSelected.delete(im.path);
+    const w = pcBody.querySelectorAll(".pc-grid .pick")[i];
+    if (w) setPick(w, on);
+    syncPcFoot();
+    return on;
+  }
+
   function syncPcFoot() {
-    const n = pcSelected.size;
-    pcAdd.disabled = n === 0;
-    pcAdd.textContent = n ? `${n}枚をスライドショーに追加` : "写真をタップして選ぶ";
-    pcAll.textContent = n && n === pcImages.length ? "選ぶのをやめる" : "写真をすべて選ぶ";
+    const n = pcSelected.size, d = pcDirSel.size;
+    pcAdd.disabled = n + d === 0;
+    // 移せるのは「スマホから送った写真」の中の写真だけ
+    pcMove.hidden = !pcRoots[pcRoot]?.upload || !pcImages.length;
+    pcMove.disabled = n === 0;
+    const parts = [d && `${d}フォルダ`, n && `${n}枚`].filter(Boolean);
+    pcAdd.textContent = parts.length ? `${parts.join("＋")}を追加`
+      : pcImages.length ? "右上の丸で写真を選ぶ" : "フォルダの丸をタップして選ぶ";
+    // 「すべて選ぶ」は、写真があればその写真を、フォルダしか無ければフォルダを全部選ぶ
+    const total = pcImages.length || pcDirs.length, cur = pcImages.length ? n : d;
+    pcAll.textContent = cur && cur === total ? "選ぶのをやめる" : pcImages.length ? "写真をすべて選ぶ" : "フォルダをすべて選ぶ";
   }
   pcAll.addEventListener("click", () => {
-    const all = pcSelected.size !== pcImages.length;
-    pcSelected = new Set(all ? pcImages.map((im) => im.path) : []);
-    pcBody.querySelectorAll(".pc-grid .pick").forEach((b) => b.setAttribute("aria-pressed", String(all)));
+    if (pcImages.length) {
+      const all = pcSelected.size !== pcImages.length;
+      pcSelected = new Set(all ? pcImages.map((im) => im.path) : []);
+      pcBody.querySelectorAll(".pc-grid .pick").forEach((w) => setPick(w, all));
+    } else {
+      const all = pcDirSel.size !== pcDirs.length;
+      pcDirSel = new Set(all ? pcDirs : []);
+      pcBody.querySelectorAll(".fsel").forEach((b) => b.setAttribute("aria-pressed", String(all)));
+    }
     syncPcFoot();
   });
-  // 選んだ写真をフォルダ内の並び順で追加する。表示用はPCで縮小したもの（長い辺2048px）を使う
-  pcAdd.addEventListener("click", () => {
-    const picked = pcImages.filter((im) => pcSelected.has(im.path));
-    if (!picked.length) return;
+  // 選んだフォルダの写真（フォルダの並び順・その中は日付順）→ 選んだ写真 の順で追加する。
+  // 表示用はPCで縮小したもの（長い辺2048px）を使う
+  pcAdd.addEventListener("click", async () => {
+    const root = pcRoot, picked = [];
+    if (pcDirSel.size) {
+      pcAdd.disabled = true;
+      pcAdd.textContent = "フォルダの中を読み込んでいます…";
+      try {
+        for (const dir of pcDirs.filter((x) => pcDirSel.has(x))) {
+          const r = await pcApi("/api/list", { root, dir });
+          r.images.forEach((im) => picked.push({ ...im, root }));
+        }
+      } catch (e) { alert(e.message); syncPcFoot(); return; }
+    }
+    picked.push(...pcImages.filter((im) => pcSelected.has(im.path)));
+    if (!picked.length) { alert("選んだフォルダに写真がありませんでした。"); syncPcFoot(); return; }
     if (usingSamples) { revokeAll(); items = []; usingSamples = false; }
     picked.forEach((im) => items.push({
       url: pcUrl("/img", { root: im.root, p: im.path, w: 2048 }),
@@ -1473,6 +1824,223 @@
     }));
     renderGrid();
     closePcSheet();
+  });
+
+  // ===== 写真を大きく表示する画面 =====
+  // 3枚の板（前・今・次）を横に並べ、指の動きに合わせて動かす。めくり終えたら板を入れ替えて使い回す
+  // （何百枚あっても、画面に置く写真は3枚だけで済む）
+  const pv = $("pv"), pvTrack = $("pvTrack"), pvCount = $("pvCount"), pvSel = $("pvSel");
+  const PV_GAP = 16; // 写真と写真のすき間（めくっているときに見える）
+  let pvIdx = 0, pvSlides = [], pvDx = 0, pvBusy = false;
+  let pvZs = 1, pvZx = 0, pvZy = 0; // 拡大の倍率と、ずらす量
+  const pvW = () => pv.clientWidth, pvH = () => pv.clientHeight;
+  const pvImg = () => pvSlides[1].firstChild; // 今の写真
+
+  function pvTrackMove(x, y, anim) {
+    pvTrack.classList.toggle("anim", !!anim);
+    pvTrack.style.transform = `translate(${x}px, ${y || 0}px)`;
+  }
+  // 板に写真を入れる。まず一覧用の小さい画像をすぐ出し、大きい画像が届いたら差し替える
+  function pvPlace() {
+    pvSlides.forEach((sl, k) => {
+      const i = pvIdx + k - 1, im = pcImages[i], img = sl.firstChild;
+      sl.style.left = (k - 1) * (pvW() + PV_GAP) + "px";
+      sl.style.visibility = im ? "" : "hidden";
+      img.classList.remove("anim");
+      img.style.transform = "";
+      if (!im) { img.removeAttribute("src"); img.dataset.key = ""; return; }
+      const big = pcUrl("/img", { root: im.root, p: im.path, w: 2048 });
+      if (img.dataset.key === big) return;
+      img.dataset.key = big;
+      img.src = pcUrl("/img", { root: im.root, p: im.path, w: 300 });
+      const pre = new Image();
+      pre.onload = () => { if (img.dataset.key === big) img.src = big; };
+      pre.src = big;
+    });
+  }
+  function pvUpdate() {
+    pvCount.textContent = `${pvIdx + 1} / ${pcImages.length}`;
+    const on = pcSelected.has(pcImages[pvIdx].path);
+    pvSel.setAttribute("aria-pressed", String(on));
+    pvSel.textContent = on ? "✓ 選択中" : "選ぶ";
+  }
+  function pvOpenAt(i) {
+    if (!pvSlides.length) {
+      for (let k = 0; k < 3; k++) {
+        const sl = document.createElement("div");
+        sl.className = "pv-slide";
+        const img = document.createElement("img");
+        img.alt = ""; img.decoding = "async";
+        sl.appendChild(img);
+        pvTrack.appendChild(sl);
+        pvSlides.push(sl);
+      }
+    }
+    pvIdx = i; pvDx = 0; pvBusy = false;
+    pv.hidden = false;
+    pv.classList.remove("ui-hidden");
+    pv.style.background = "";
+    pvTrackMove(0, 0, false);
+    pvZs = 1; pvZx = 0; pvZy = 0;
+    pvPlace();
+    pvUpdate();
+  }
+  function pvClose() {
+    pv.hidden = true;
+    pvSlides.forEach((sl) => { sl.firstChild.removeAttribute("src"); sl.firstChild.dataset.key = ""; });
+  }
+  // dir = 1 で次、-1 で前へめくる。端なら元の位置へ戻す
+  function pvGo(dir) {
+    const to = pvIdx + dir;
+    if (pvBusy) return;
+    if (to < 0 || to >= pcImages.length) { pvTrackMove(0, 0, true); return; }
+    pvBusy = true;
+    pvTrackMove(-dir * (pvW() + PV_GAP), 0, true);
+    setTimeout(() => {
+      pvIdx = to;
+      if (dir > 0) pvSlides.push(pvSlides.shift()); else pvSlides.unshift(pvSlides.pop()); // 板の入れ替え
+      pvTrackMove(0, 0, false);
+      pvZs = 1; pvZx = 0; pvZy = 0;
+      pvPlace();
+      pvUpdate();
+      pvBusy = false;
+    }, 260);
+  }
+
+  // 拡大（プレイヤーの拡大と同じ考え方）
+  function pvApplyZoom(anim) {
+    const img = pvImg();
+    img.classList.toggle("anim", !!anim);
+    img.style.transform = pvZs === 1 ? "" : `translate(${pvZx}px, ${pvZy}px) scale(${pvZs})`;
+  }
+  function pvClamp() {
+    pvZs = Math.min(6, Math.max(1, pvZs));
+    pvZx = Math.min(0, Math.max(pvW() - pvW() * pvZs, pvZx));
+    pvZy = Math.min(0, Math.max(pvH() - pvH() * pvZs, pvZy));
+  }
+
+  // 指の操作：横へ＝めくる、下へ＝閉じる、2本指＝拡大、拡大中の1本指＝写真を動かす、
+  // タップ＝上のボタンの出し入れ、すばやく2回タップ＝拡大／もとに戻す
+  const pvPts = new Map();
+  let pvG = null; // 今の指の動き { mode: null / drag / down / pan / pinch / done, ... }
+  let pvTapTimer = 0, pvLastTap = 0, pvLastX = 0, pvLastY = 0;
+  pv.addEventListener("pointerdown", (e) => {
+    if (e.target.closest(".pv-top") || pvBusy) return;
+    pvPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pvPts.size === 1) {
+      pvG = { mode: pvZs > 1 ? "pan" : null, x: e.clientX, y: e.clientY, t: Date.now(), zx: pvZx, zy: pvZy, moved: false };
+    } else if (pvPts.size === 2) {
+      clearTimeout(pvTapTimer);
+      const [a, b] = [...pvPts.values()];
+      pvTrackMove(0, 0, true); pv.style.background = ""; // めくりかけていたら戻す
+      pvG = { mode: "pinch", s0: pvZs, x0: pvZx, y0: pvZy, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, d0: Math.hypot(a.x - b.x, a.y - b.y) || 1 };
+    }
+  });
+  pv.addEventListener("pointermove", (e) => {
+    if (!pvPts.has(e.pointerId) || !pvG) return;
+    pvPts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pvG.mode === "pinch") {
+      if (pvPts.size < 2) return;
+      const [a, b] = [...pvPts.values()], g = pvG;
+      const s = Math.min(6, Math.max(1, g.s0 * Math.hypot(a.x - b.x, a.y - b.y) / g.d0));
+      pvZx = (a.x + b.x) / 2 - (s * (g.mx - g.x0)) / g.s0;
+      pvZy = (a.y + b.y) / 2 - (s * (g.my - g.y0)) / g.s0;
+      pvZs = s;
+      pvClamp(); pvApplyZoom(false);
+      return;
+    }
+    const dx = e.clientX - pvG.x, dy = e.clientY - pvG.y;
+    if (Math.hypot(dx, dy) > 10) pvG.moved = true;
+    if (pvG.mode === null && pvG.moved) pvG.mode = Math.abs(dx) > Math.abs(dy) ? "drag" : dy > 0 ? "down" : "done";
+    if (pvG.mode === "drag") {
+      const edge = (dx > 0 && pvIdx === 0) || (dx < 0 && pvIdx === pcImages.length - 1);
+      pvTrackMove(edge ? dx * 0.3 : dx, 0, false); // 端では重く動かす
+    } else if (pvG.mode === "down") {
+      pvTrackMove(0, Math.max(0, dy), false);
+      pv.style.background = `rgba(0,0,0,${1 - Math.min(dy / 500, 0.6)})`;
+    } else if (pvG.mode === "pan") {
+      pvZx = pvG.zx + dx; pvZy = pvG.zy + dy;
+      pvClamp(); pvApplyZoom(false);
+    }
+  });
+  function pvEnd(e) {
+    if (!pvPts.delete(e.pointerId) || !pvG) return;
+    if (pvG.mode === "pinch") {
+      if (pvPts.size === 1) { // 1本だけ離したら、残った指で写真を動かせるように
+        const p = [...pvPts.values()][0];
+        pvG = pvZs > 1 ? { mode: "pan", x: p.x, y: p.y, zx: pvZx, zy: pvZy, moved: true } : { mode: "done" };
+      } else if (!pvPts.size) { if (pvZs < 1.05) { pvZs = 1; pvZx = 0; pvZy = 0; pvApplyZoom(true); } pvG = null; }
+      return;
+    }
+    if (pvPts.size) return;
+    const g = pvG; pvG = null;
+    if (e.type === "pointercancel") { pvTrackMove(0, 0, true); pv.style.background = ""; return; }
+    const dx = e.clientX - g.x, dy = e.clientY - g.y, dt = Math.max(1, Date.now() - g.t);
+    if (g.mode === "drag") {
+      // 画面の2割以上動かしたか、すばやくはじいたらめくる
+      if (dx < -pvW() * 0.2 || dx / dt < -0.5) pvGo(1);
+      else if (dx > pvW() * 0.2 || dx / dt > 0.5) pvGo(-1);
+      else pvTrackMove(0, 0, true);
+    } else if (g.mode === "down") {
+      if (dy > 120 || dy / dt > 0.6) pvClose();
+      else { pvTrackMove(0, 0, true); pv.style.background = ""; }
+    } else if (!g.moved && g.t && Date.now() - g.t < 400) {
+      pvTap(e.clientX, e.clientY);
+    }
+  }
+  pv.addEventListener("pointerup", pvEnd);
+  pv.addEventListener("pointercancel", pvEnd);
+  pv.addEventListener("gesturestart", (e) => e.preventDefault()); // ページ全体が拡大されないように
+
+  function pvTap(x, y) {
+    const now = Date.now();
+    if (now - pvLastTap < 300 && Math.hypot(x - pvLastX, y - pvLastY) < 40) {
+      clearTimeout(pvTapTimer);
+      pvLastTap = 0;
+      if (pvZs > 1) { pvZs = 1; pvZx = 0; pvZy = 0; pvApplyZoom(true); }
+      else {
+        // タップした場所を中心に2.5倍にする
+        pvZx = x - 2.5 * x; pvZy = y - 2.5 * y; pvZs = 2.5;
+        pvClamp(); pvApplyZoom(true);
+      }
+      return;
+    }
+    pvLastTap = now; pvLastX = x; pvLastY = y;
+    clearTimeout(pvTapTimer);
+    pvTapTimer = setTimeout(() => pv.classList.toggle("ui-hidden"), 280);
+  }
+
+  $("pvClose").addEventListener("click", pvClose);
+  pvSel.addEventListener("click", () => { pcToggle(pvIdx); pvUpdate(); });
+  // パソコンで見るとき用：← → でめくる、Esc で閉じる
+  document.addEventListener("keydown", (e) => {
+    if (pv.hidden) return;
+    if (e.key === "ArrowRight") pvGo(1);
+    else if (e.key === "ArrowLeft") pvGo(-1);
+    else if (e.key === "Escape") pvClose();
+  });
+  window.addEventListener("resize", () => { if (!pv.hidden) { pvZs = 1; pvZx = 0; pvZy = 0; pvPlace(); } });
+
+  // 「移動」：選んだ写真を、スマホから送った写真の中の別のフォルダ（無ければ作る）へ移す
+  pcMove.addEventListener("click", async () => {
+    const files = pcImages.filter((im) => pcSelected.has(im.path)).map((im) => im.path);
+    if (!files.length) return;
+    let names = [];
+    try { names = (await pcApi("/api/folders")).folders; } catch (e) {}
+    const to = prompt(`${files.length}枚を移すフォルダの名前（無ければ作ります）` +
+      (names.length ? "\n今あるフォルダ: " + names.slice(0, 15).join("、") : ""), pcDir.split("/")[0] || "");
+    if (!to || !to.trim()) return;
+    const here = normName(pcDir.split("/")[0] || "");
+    if (names.some((n) => normName(n) === normName(to)) && normName(to) !== here &&
+        !confirm(`「${to.trim()}」というフォルダはすでにあります。\nそのフォルダの中に移しますか？`)) return;
+    try {
+      const r = await pcApi("/api/move", {}, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ files, to: to.trim() }),
+      });
+      loadSendFolders();
+      alert(`${r.moved}枚を「${r.to}」に移しました。`);
+      pcOpen(pcRoot, pcDir); // 今のフォルダを描き直す
+    } catch (e) { alert(e.message); }
   });
 
   // 動画の再生画面。くり返し再生（loop）し、そのままピクチャ・イン・ピクチャ（PiP）にする
@@ -1516,9 +2084,32 @@
     }
   }
 
-  function pcPlay(src) {
+  // 動画を再生する。v: { root, path, hls }
+  // 大きな動画（v.hls）は、PCで6秒ほどの切れ端に分けてもらい、HLS（Apple の配信方式）で再生する。
+  // 切れ端を順に取りに行くので、長い動画でも途中で止まりにくい。HLS を再生できないブラウザ（パソコンなど）はそのまま再生
+  const canHls = pcVideoEl.canPlayType("application/vnd.apple.mpegurl") !== "";
+  let pcPlayId = 0; // 準備を待っている間に別の動画を選んだら、前の準備待ちはやめる
+  async function pcPlay(v) {
+    const my = ++pcPlayId;
     pcPipMsg.hidden = true;
     pcVideo.hidden = false;
+    let src = pcUrl("/video", { root: v.root, p: v.path });
+    if (v.hls && canHls) {
+      pcVideoEl.removeAttribute("src");
+      pcPipError("長い動画を再生する準備をしています…");
+      try {
+        for (let i = 0; ; i++) {
+          const r = await pcApi("/api/hls", { root: v.root, p: v.path });
+          if (my !== pcPlayId || pcVideo.hidden) return;
+          if (r.state === "ready") { src = pcUrl(r.url); break; }
+          if (r.state === "error" || i > 60) throw new Error("準備できませんでした");
+          await new Promise((ok) => setTimeout(ok, 500));
+        }
+        pcPipMsg.hidden = true;
+      } catch (e) {
+        pcPipError("切れ端に分けて再生する準備ができなかったので、そのまま再生します。");
+      }
+    }
     pcVideoEl.src = src;
     pcVideoEl.play().catch(() => {});
     // サムネイルをタップした流れのまま、すぐPiPにしてみる。
@@ -1547,6 +2138,7 @@
   const pcStandalone = navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
 
   function pcStopVideo() {
+    pcPlayId++;
     try {
       if (document.pictureInPictureElement === pcVideoEl) document.exitPictureInPicture().catch(() => {});
       else if (pcVideoEl.webkitPresentationMode === "picture-in-picture") pcVideoEl.webkitSetPresentationMode("inline");
@@ -1594,15 +2186,245 @@
     } catch (e) { powerMsg.textContent = e.message; }
   });
 
+  // ===== スマホの写真をPCに保存 =====
+  // 1枚ずつ（3枚ずつ並行で）PCに送る。PCは中身がまったく同じファイルがあれば保存せず飛ばすので、
+  // 途中で失敗しても、同じ写真をもう一度選べば残りだけ送られる
+  const sendInput = $("sendInput"), sendPick = $("sendPick");
+  const sendBar = $("sendBar"), sendMsg = $("sendMsg"), sendProgress = $("sendProgress"), sendDone = $("sendDone");
+  let sendExts = null, sendBusy = false, sentFolder = "";
+  let pcFolderNames = []; // PCの「スマホから送った写真」にすでにあるフォルダの名前
+
+  async function loadSendFolders() {
+    try {
+      const r = await pcApi("/api/folders");
+      sendExts = r.exts;
+      pcFolderNames = r.folders;
+      refreshNotes();
+      const dl = $("sendFolders");
+      dl.innerHTML = "";
+      r.folders.forEach((n) => { const o = document.createElement("option"); o.value = n; dl.appendChild(o); });
+    } catch (e) {}
+  }
+  // 同じフォルダかどうかを、PC（Windows）と同じ決まりで比べる：使えない文字は除く・前後の空白と最後の「.」は無視・大文字小文字は区別しない
+  const normName = (n) => n.replace(/[\\/:*?"<>|\x00-\x1f]/g, "").trim().replace(/[. ]+$/, "").toLowerCase();
+  const pcHasFolder = (name) => pcFolderNames.some((x) => normName(x) === normName(name));
+
+  // フォルダ名が空のときは、今日の日付にする
+  function todayName() {
+    const d = new Date(), z = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+  }
+  const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + "MB";
+
+  async function sendOne(file, folder) {
+    const r = await fetch(pcUrl("/api/upload", { folder, name: file.name }), {
+      method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `通信に失敗しました（${r.status}）`);
+    return j;
+  }
+
+  // 送るリスト：{ folder: フォルダ名, files: [写真], saved, skipped, failed, done }。同じフォルダ名は1行にまとめる
+  const sendQueue = $("sendQueue"), sendGo = $("sendGo");
+  let queue = [];
+  const queueBytes = (q) => q.files.reduce((a, f) => a + f.size, 0);
+
+  const rowName = (q) => q.folder.trim() || todayName(); // 送るときに使うフォルダ名
+  // 行の名前がPCのフォルダやリストの別の行と同じなら、その行に注意書きを出す
+  function conflictOf(q) {
+    const n = normName(rowName(q));
+    if (pcHasFolder(n)) return "PCに同じ名前のフォルダがあります。送るとその中に追加されます";
+    if (queue.some((o) => o !== q && !o.done && normName(rowName(o)) === n)) return "リストに同じ名前の行があります。同じフォルダにまとめて送られます";
+    return "";
+  }
+  function refreshNotes() {
+    sendQueue.querySelectorAll("li").forEach((li) => {
+      const q = li._q;
+      if (!q || q.done || sendBusy) return;
+      const msg = conflictOf(q);
+      li.classList.toggle("warn", !!msg);
+      li.querySelector(".qnote").textContent = msg;
+      li.querySelector(".qnote").hidden = !msg;
+    });
+  }
+
+  function renderQueue() {
+    sendQueue.innerHTML = "";
+    queue.forEach((q) => {
+      const li = document.createElement("li");
+      li._q = q;
+      li.classList.toggle("done", !!q.done);
+      // 送る前はフォルダ名を入れる欄、送った後は名前だけを出す
+      let n;
+      if (q.done || sendBusy) {
+        n = document.createElement("span");
+        n.className = "qname"; n.textContent = q.folder || todayName();
+      } else {
+        n = document.createElement("input");
+        n.className = "qinput"; n.type = "text"; n.value = q.folder;
+        n.placeholder = "フォルダ名を入力";
+        n.setAttribute("list", "sendFolders");
+        n.setAttribute("aria-label", "フォルダ名");
+        n.autocomplete = "off"; n.enterKeyHint = "done";
+        n.addEventListener("input", () => { q.folder = n.value; refreshNotes(); });
+        n.addEventListener("keydown", (e) => { if (e.key === "Enter") n.blur(); });
+      }
+      const info = document.createElement("span");
+      info.className = "qinfo";
+      info.textContent = q.done
+        ? `保存 ${q.saved}枚` + (q.skipped ? `・済み ${q.skipped}枚` : "") + (q.failed.length ? `・失敗 ${q.failed.length}枚` : "")
+        : `${q.files.length}枚・${mb(queueBytes(q))}`;
+      li.append(n, info);
+      if (!sendBusy && !q.done) {
+        const rm = document.createElement("button");
+        rm.type = "button"; rm.textContent = "外す";
+        rm.setAttribute("aria-label", `${q.folder} をリストから外す`);
+        rm.addEventListener("click", () => { queue = queue.filter((x) => x !== q); renderQueue(); });
+        li.appendChild(rm);
+        const note = document.createElement("p");
+        note.className = "qnote"; note.hidden = true;
+        li.appendChild(note);
+      }
+      sendQueue.appendChild(li);
+    });
+    const left = queue.filter((q) => !q.done);
+    const n = left.reduce((a, q) => a + q.files.length, 0);
+    sendGo.hidden = !left.length;
+    sendGo.textContent = `まとめてPCに送る（${left.length}フォルダ・${n}枚）`;
+    sendGo.classList.toggle("busy", sendBusy);
+    sendPick.classList.toggle("busy", sendBusy);
+    refreshNotes();
+  }
+
+  // 写真を選んだら、リストに1行増やす（まだ送らない）。フォルダ名はその行に後から入れる
+  sendInput.addEventListener("change", () => {
+    const files = [...sendInput.files];
+    sendInput.value = ""; // 同じ写真をもう一度選んでも反応するように
+    if (!files.length || sendBusy) return;
+    queue = queue.filter((q) => !q.done); // 送り終わった行は片付ける
+    queue.push({ folder: "", files, saved: 0, skipped: 0, failed: [], done: false });
+    sendProgress.hidden = true; sendDone.hidden = true;
+    renderQueue();
+    // 増えた行の名前の欄へ。iPhoneではキーボードは出ないことがあるので、そのときは欄をタップしてもらう
+    const inputs = sendQueue.querySelectorAll(".qinput");
+    const last = inputs[inputs.length - 1];
+    if (last) { last.scrollIntoView({ block: "center", behavior: "smooth" }); last.focus({ preventScroll: true }); }
+  });
+
+  // まとめて送る：リストの上から1フォルダずつ、その中は3枚ずつ並行で送る
+  sendGo.addEventListener("click", async () => {
+    const jobs = queue.filter((q) => !q.done);
+    if (!jobs.length || sendBusy) return;
+    await loadSendFolders(); // PCのフォルダの最新の様子で確かめる
+    // PCにすでにある名前・リストの中で重なっている名前があれば、そのまま送ってよいか聞く
+    const names = jobs.map(rowName);
+    const exist = [...new Set(names.filter((n) => pcHasFolder(n)))];
+    const dup = [...new Set(names.filter((n, i) => !pcHasFolder(n) && names.findIndex((m) => normName(m) === normName(n)) !== i))];
+    if (exist.length || dup.length) {
+      let msg = "";
+      if (exist.length) msg += "次のフォルダはPCにすでにあります。中に追加されます。\n" + exist.map((n) => "・" + n).join("\n") + "\n\n";
+      if (dup.length) msg += "次の名前はリストに2回以上あります。1つのフォルダにまとめて送られます。\n" + dup.map((n) => "・" + n).join("\n") + "\n\n";
+      msg += "OK：このまま送る\nキャンセル：送るのをやめて名前を変える";
+      if (!confirm(msg)) {
+        // 最初に重なっている行の名前の欄へ
+        const i = jobs.findIndex((q) => conflictOf(q));
+        const input = [...sendQueue.querySelectorAll("li")].find((li) => li._q === jobs[i])?.querySelector(".qinput");
+        if (input) { input.scrollIntoView({ block: "center", behavior: "smooth" }); input.focus({ preventScroll: true }); input.select(); }
+        return;
+      }
+    }
+    jobs.forEach((q) => { q.folder = rowName(q); });
+    sendBusy = true;
+    renderQueue();
+    sendProgress.hidden = false; sendDone.hidden = true;
+    // 送っている間に画面が消えると止まってしまうので、対応していれば画面を点けたままにする
+    let wake = null;
+    try { wake = await navigator.wakeLock?.request("screen"); } catch (e) {}
+    const leave = (e) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", leave);
+
+    const total = jobs.reduce((a, q) => a + queueBytes(q), 0);
+    const count = jobs.reduce((a, q) => a + q.files.length, 0);
+    let doneBytes = 0, doneCount = 0;
+    for (const [k, q] of jobs.entries()) {
+      const show = () => {
+        sendBar.value = total ? doneBytes / total : 1;
+        sendMsg.textContent = `「${q.folder}」に送っています（${k + 1} / ${jobs.length}フォルダ）\n全体 ${doneCount} / ${count}枚（${mb(doneBytes)} / ${mb(total)}）\n送り終わるまで、この画面を開いたままにしてください。`;
+      };
+      show();
+      let next = 0;
+      const worker = async () => {
+        while (next < q.files.length) {
+          const f = q.files[next++];
+          let err = null;
+          for (let t = 0; t < 2; t++) { // 失敗したら1回だけ送り直す
+            try {
+              const r = await sendOne(f, q.folder);
+              r.skipped ? q.skipped++ : q.saved++;
+              if (r.folder !== undefined) q.saved_as = r.folder; // PCで使えない文字を除いた、実際のフォルダ名
+              err = null;
+              break;
+            } catch (e) { err = e; }
+          }
+          if (err) q.failed.push(`${f.name}（${err.message}）`);
+          doneBytes += f.size; doneCount++;
+          show();
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      q.done = true;
+      sentFolder = q.saved_as ?? q.folder;
+      if (!q.failed.length) q.files = []; // 送り終わった写真は手放す（失敗が残るときは、送り直せるよう取っておく）
+      renderQueue();
+    }
+
+    window.removeEventListener("beforeunload", leave);
+    try { await wake?.release(); } catch (e) {}
+    sendBusy = false;
+    sendBar.value = 1;
+    const saved = jobs.reduce((a, q) => a + q.saved, 0), skipped = jobs.reduce((a, q) => a + q.skipped, 0);
+    const failed = jobs.flatMap((q) => q.failed.map((m) => `${q.folder}: ${m}`));
+    let msg = `${jobs.length}フォルダに ${saved}枚を保存しました。`;
+    if (skipped) msg += `\n${skipped}枚はすでにPCにあったので飛ばしました。`;
+    if (failed.length) {
+      msg += `\n${failed.length}枚は送れませんでした。「失敗分を送り直す」で、残りだけ送ります。\n` + failed.slice(0, 5).join("\n");
+      // 失敗した行を「まだ送っていない」に戻す（同じ写真をもう一度送ると、保存済みのものはPCが飛ばす）
+      jobs.filter((q) => q.failed.length).forEach((q) => { q.done = false; q.saved = q.skipped = 0; q.failed = []; });
+    } else msg += "\nPCで写真を確かめてから、iPhoneの「写真」アプリで消すと容量が空きます。";
+    sendMsg.textContent = msg;
+    // 1フォルダだけなら「送った写真を見る」でそのフォルダを、複数なら一覧を開く
+    if (jobs.length > 1) sentFolder = "";
+    sendDone.hidden = false;
+    renderQueue();
+    if (failed.length) sendGo.textContent = "失敗分を送り直す";
+    loadSendFolders();
+  });
+
+  // 「送った写真を見る」：PCの写真の画面で、送ったフォルダを開く
+  $("sendOpen").addEventListener("click", async () => {
+    pcSheet.hidden = false;
+    document.body.style.overflow = "hidden";
+    pcMessage("読み込んでいます…");
+    try {
+      pcRoots = await pcApi("/api/roots");
+      const i = pcRoots.findIndex((r) => r.upload);
+      if (i < 0) return pcShowRoots();
+      pcOpen(i, sentFolder);
+    } catch (e) { pcMessage(e.message); }
+  });
+
   if (PC) {
     $("pcPickBtn").hidden = false;
     $("pcPower").hidden = false;
+    $("pcSend").hidden = false;
+    loadSendFolders();
     // ホーム画面アプリから「Safariでこの動画を開く」で来たときは、その動画の再生画面を出す
     const m = location.hash.match(/^#pcvideo=(.+)$/);
     if (m) {
       history.replaceState(null, "", location.href.split("#")[0]); // 再読み込みでまた開かないよう、#以降を消す
       const src = decodeURIComponent(m[1]);
-      if (src.startsWith("/video?")) {
+      if (src.startsWith("/video?") || src.startsWith("/hls/")) {
         pcPipMsg.hidden = true;
         pcVideo.hidden = false;
         pcVideoEl.src = src;
