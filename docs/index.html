@@ -586,6 +586,19 @@
   .queue li.done .qinfo { color: var(--accent); }
   .queue button { padding: 6px 10px; font-size: 13px; flex: none; }
   #sendGo { font-size: 16px; padding: 14px; }
+  /* 履歴（前に再生したPCの写真の組み合わせ）。1行をタップでそのまま再生 */
+  .hist { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .hist li { display: flex; align-items: center; gap: 6px; }
+  .hist .hist-play {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; text-align: left;
+    padding: 6px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+  }
+  .hist img, .hist .hist-noimg { flex: none; width: 56px; height: 56px; border-radius: 8px; object-fit: cover; background: #222; }
+  .hist .hist-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .hist .hist-name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hist .hist-info { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .hist .hist-go { flex: none; color: var(--accent); font-size: 20px; padding-right: 8px; }
+  .hist .hist-rm { flex: none; width: 40px; height: 40px; padding: 0; border-radius: 50%; }
   .danger-btn { border-color: var(--danger); color: var(--danger); font-weight: 700; }
 
   @media (prefers-reduced-motion: reduce) {
@@ -617,6 +630,16 @@
     <p class="hint" style="margin:0">選ぶ画面の「アルバム」タブで、アルバムごとに写真を開けます。</p>
     <div id="sampleNote" class="sample-note">いま並んでいるのはお試し用のサンプル画像です。写真を選ぶと入れ替わります。</div>
     <div id="grid" class="grid" aria-live="polite"></div>
+  </section>
+
+  <!-- 履歴：前に再生したPCの写真の組み合わせ（PCのサーバーから開いたときだけ表示） -->
+  <section aria-labelledby="h-hist" id="histSec" hidden>
+    <div class="label-row">
+      <h2 id="h-hist">履歴からすぐ再生</h2>
+      <span class="hint" id="histCount"></span>
+    </div>
+    <ul class="hist" id="histList"></ul>
+    <p class="hint" style="margin:0">PCの写真で再生したものが、新しい順に20件まで残ります。スマホに残すのは写真の場所（ファイル名）だけなので、容量はほとんど使いません。</p>
   </section>
 
   <!-- スマホの写真をPCに保存（PCのサーバーから開いたときだけ表示） -->
@@ -1114,6 +1137,7 @@
   function start() {
     if (!items.length) return;
     saveSettings();
+    recordHistory();
     const idx = items.map((_, i) => i);
     order = orderSel.value === "shuffle" ? shuffle(idx) : idx;
     pos = 0; elapsed = 0; finished = false;
@@ -2092,14 +2116,119 @@
     picked.push(...pcImages.filter((im) => pcSelected.has(im.path)));
     if (!picked.length) { alert("選んだフォルダに写真がありませんでした。"); syncPcFoot(); return; }
     if (usingSamples) { revokeAll(); items = []; usingSamples = false; }
-    picked.forEach((im) => items.push({
-      url: pcUrl("/img", { root: im.root, p: im.path, w: 2048 }),
-      thumb: pcUrl("/img", { root: im.root, p: im.path, w: 300 }),
-      sample: false,
-    }));
+    picked.forEach((im) => items.push(pcItem(im.root, im.path)));
     renderGrid();
     closePcSheet();
   });
+  // PCの写真1枚分。表示用はPCで縮小したもの（長い辺2048px）。pc: 履歴に残すための [場所の名前, 場所の中の道のり]
+  function pcItem(root, path) {
+    return {
+      url: pcUrl("/img", { root, p: path, w: 2048 }),
+      thumb: pcUrl("/img", { root, p: path, w: 300 }),
+      sample: false,
+      pc: [pcRoots[root].name, path],
+    };
+  }
+
+  // ===== 履歴（前に再生したPCの写真の組み合わせ） =====
+  // スマホ（ブラウザの localStorage）に残すのは写真の場所の文字だけ。写真そのものは残さないので、1000枚でも数十KBほど。
+  // 場所は番号ではなく名前（「ComfyUI」など）で覚える。PCの設定で場所の順番が変わっても困らないように
+  const HIST_KEY = "photoreel-history", HIST_MAX = 20;
+  const histSec = $("histSec"), histList = $("histList");
+  function loadHist() {
+    try { return JSON.parse(localStorage.getItem(HIST_KEY) || "[]"); } catch (e) { return []; }
+  }
+  function saveHist(h) {
+    // 入りきらないときは古いものから消して、入るまでやり直す
+    for (;;) {
+      try { localStorage.setItem(HIST_KEY, JSON.stringify(h)); return; } catch (e) { if (!h.length) return; h.pop(); }
+    }
+  }
+  // 名前：写真が入っているフォルダの名前。いくつかのフォルダにまたがるときは「09 ほか2フォルダ」
+  function histName(list) {
+    const dirs = [...new Set(list.map(([r, p]) => r + "/" + (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "")))];
+    const label = (d) => { const t = d.replace(/\/$/, ""); return t.slice(t.lastIndexOf("/") + 1); };
+    return dirs.length === 1 ? label(dirs[0]) : `${label(dirs[0])} ほか${dirs.length - 1}フォルダ`;
+  }
+  // 再生を始めたときに呼ぶ。PCの写真だけで組んだときに残す（スマホの写真は、写真そのものを残さないと再生できないので残さない）
+  function recordHistory() {
+    if (!PC || usingSamples || !items.length || items.some((it) => !it.pc)) return;
+    const roots = [...new Set(items.map((it) => it.pc[0]))];
+    const ps = items.map((it) => [roots.indexOf(it.pc[0]), it.pc[1]]);
+    const sig = JSON.stringify([roots, ps]);
+    // 同じ組み合わせが前にもあれば、それを消していちばん上に置き直す
+    const h = loadHist().filter((e) => JSON.stringify([e.roots, e.ps]) !== sig);
+    h.unshift({ t: Date.now(), name: histName(items.map((it) => it.pc)), roots, ps });
+    saveHist(h.slice(0, HIST_MAX));
+    renderHist();
+  }
+  let histRootsTried = false;
+  function renderHist() {
+    const h = loadHist();
+    histSec.hidden = !PC || !h.length;
+    $("histCount").textContent = h.length ? h.length + "件" : "";
+    histList.innerHTML = "";
+    if (!h.length) return;
+    // 表紙の写真を出すには、場所の名前から番号を知る必要がある（まだ聞いていなければPCに聞いてから描き直す）
+    if (!pcRoots.length && !histRootsTried) {
+      histRootsTried = true;
+      pcApi("/api/roots").then((r) => { pcRoots = r; renderHist(); }).catch(() => {});
+    }
+    h.forEach((e, i) => {
+      const li = document.createElement("li");
+      const play = document.createElement("button");
+      play.type = "button"; play.className = "hist-play";
+      play.setAttribute("aria-label", `${e.name} を再生`);
+      const root = pcRoots.findIndex((r) => r.name === e.roots[e.ps[0][0]]);
+      let cover;
+      if (root >= 0) {
+        cover = document.createElement("img");
+        cover.loading = "lazy"; cover.alt = "";
+        cover.src = pcUrl("/img", { root, p: e.ps[0][1], w: 300 });
+      } else {
+        cover = document.createElement("span");
+        cover.className = "hist-noimg";
+      }
+      const text = document.createElement("span");
+      text.className = "hist-text";
+      const name = document.createElement("span");
+      name.className = "hist-name"; name.textContent = e.name;
+      const info = document.createElement("span");
+      const d = new Date(e.t);
+      info.className = "hist-info";
+      info.textContent = `${e.ps.length}枚・${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+      text.append(name, info);
+      const go = document.createElement("span");
+      go.className = "hist-go"; go.textContent = "▶";
+      play.append(cover, text, go);
+      play.addEventListener("click", () => playHist(e));
+      const rm = document.createElement("button");
+      rm.type = "button"; rm.className = "hist-rm ghost"; rm.textContent = "×";
+      rm.setAttribute("aria-label", `${e.name} を履歴から消す`);
+      rm.addEventListener("click", () => {
+        const all = loadHist();
+        all.splice(i, 1);
+        saveHist(all);
+        renderHist();
+      });
+      li.append(play, rm);
+      histList.appendChild(li);
+    });
+  }
+  // 履歴の組み合わせを写真の一覧に入れ直して、そのまま再生する（今の一覧とは入れ替え）
+  async function playHist(e) {
+    try {
+      if (!pcRoots.length) pcRoots = await pcApi("/api/roots");
+    } catch (err) { alert(err.message); return; }
+    const idx = e.roots.map((n) => pcRoots.findIndex((r) => r.name === n));
+    const list = e.ps.filter(([ri]) => idx[ri] >= 0);
+    if (!list.length) { alert("この履歴の写真がある場所が、PCで見つかりませんでした。"); return; }
+    revokeAll();
+    items = list.map(([ri, p]) => pcItem(idx[ri], p));
+    usingSamples = false;
+    renderGrid();
+    start();
+  }
 
   // ===== 写真を大きく表示する画面 =====
   // 3枚の板（前・今・次）を横に並べ、指の動きに合わせて動かす。めくり終えたら板を入れ替えて使い回す
@@ -2690,6 +2819,7 @@
   });
 
   if (PC) {
+    renderHist();
     $("pcPickBtn").hidden = false;
     $("pcPower").hidden = false;
     $("pcSend").hidden = false;
