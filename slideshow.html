@@ -398,6 +398,20 @@
   }
   .sheet-head { padding-top: calc(12px + env(safe-area-inset-top, 0px)); padding-bottom: 12px; border-bottom: 1px solid var(--line); }
   .sheet-head h2 { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 今いる場所（パンくず）。どの階層もタップでそこへ一気に戻れる */
+  .crumbs {
+    flex: none; display: flex; align-items: center; overflow-x: auto; white-space: nowrap;
+    padding: 4px max(10px, env(safe-area-inset-right, 0px)) 4px max(10px, env(safe-area-inset-left, 0px));
+    border-bottom: 1px solid var(--line); scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  }
+  .crumbs[hidden] { display: none; }
+  .crumbs::-webkit-scrollbar { display: none; }
+  .crumbs button {
+    flex: none; background: none; border: none; color: var(--accent);
+    padding: 8px 6px; font-size: 14px; font-weight: 600; border-radius: 8px;
+  }
+  .crumbs .sep { flex: none; color: var(--muted); font-size: 13px; }
+  .crumbs .cur { flex: none; padding: 8px 6px; font-size: 14px; font-weight: 700; }
   .sheet-body {
     flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
     padding: 12px max(16px, env(safe-area-inset-right, 0px)) 16px max(16px, env(safe-area-inset-left, 0px));
@@ -719,6 +733,8 @@
     <h2 id="pcTitle">PCの写真・動画</h2>
     <button id="pcClose" type="button">閉じる</button>
   </div>
+  <!-- 今いる場所。タップでその階層へ戻る -->
+  <nav class="crumbs" id="pcCrumbs" aria-label="今いる場所" hidden></nav>
   <div class="sheet-body" id="pcBody"></div>
   <div class="sheet-foot" id="pcFoot" hidden>
     <button id="pcAll" type="button">写真をすべて選ぶ</button>
@@ -1880,9 +1896,40 @@
     return b;
   }
 
+  // 今いる場所（パンくず）を作る：「場所 › ComfyUI › 2026 › 09」のように並べ、今より上の階層はタップでそこへ戻る
+  const pcCrumbs = $("pcCrumbs");
+  function pcShowCrumbs(root, dir) {
+    pcCrumbs.innerHTML = "";
+    const add = (label, go) => {
+      if (pcCrumbs.childNodes.length) {
+        const sep = document.createElement("span");
+        sep.className = "sep"; sep.textContent = "›";
+        pcCrumbs.appendChild(sep);
+      }
+      const el = document.createElement(go ? "button" : "span");
+      el.textContent = label;
+      if (go) { el.type = "button"; el.addEventListener("click", go); } else el.className = "cur";
+      pcCrumbs.appendChild(el);
+    };
+    const parts = dir ? dir.split("/") : [];
+    add("場所", pcShowRoots);
+    add(pcRoots[root].name, parts.length ? () => pcOpen(root, "") : null);
+    parts.forEach((name, i) => {
+      const sub = parts.slice(0, i + 1).join("/");
+      add(name, i < parts.length - 1 ? () => pcOpen(root, sub) : null);
+    });
+    pcCrumbs.hidden = false;
+    pcCrumbs.scrollLeft = pcCrumbs.scrollWidth; // 深い階層でも、今いるフォルダが見えるように右端へ
+  }
+  // フォルダごとに、どこまで下へスクロールしていたかを覚えておき、戻ったときにその位置から見せる
+  const pcScroll = new Map();
+  function pcSaveScroll() { pcScroll.set(pcRoot + "|" + pcDir, pcBody.scrollTop); }
+
   // 最初の画面：見られる場所（ComfyUI・ビデオ・Eドライブなど）
   async function pcShowRoots() {
+    pcSaveScroll();
     pcRoot = -1; pcDir = "";
+    pcCrumbs.hidden = true;
     pcTitle.textContent = "PCの写真・動画";
     pcBack.hidden = true; pcFoot.hidden = true;
     pcMessage("読み込んでいます…");
@@ -1893,13 +1940,17 @@
       pcBody.appendChild(pcFolderList((it) => it.root, pcRoots.map((r, i) => ({
         name: r.name, root: i, dir: "", note: r.ok ? "" : "見つかりません", disabled: !r.ok, onClick: () => pcOpen(i, ""),
       }))));
+      pcBody.scrollTop = pcScroll.get("-1|") || 0;
     } catch (e) { pcMessage(e.message); }
   }
 
   // フォルダの中身を「フォルダ → 動画 → 写真」の順に並べる。写真はタップで選ぶ／外す、動画はタップで再生
   async function pcOpen(root, dir) {
+    pcSaveScroll();
     pcRoot = root; pcDir = dir;
-    pcTitle.textContent = pcRoots[root].name + (dir ? " / " + dir : "");
+    // 見出しは今いるフォルダの名前だけ（上の階層はパンくずに出す）
+    pcTitle.textContent = dir ? dir.slice(dir.lastIndexOf("/") + 1) : pcRoots[root].name;
+    pcShowCrumbs(root, dir);
     pcBack.hidden = false; pcFoot.hidden = true;
     pcImages = []; pcSelected = new Set(); pcDirs = []; pcDirSel = new Set();
     pcLazy?.disconnect();
@@ -1962,7 +2013,7 @@
         pcBody.appendChild(g);
       }
       if (r.dirs.length || r.images.length) { pcFoot.hidden = false; syncPcFoot(); }
-      pcBody.scrollTop = 0;
+      pcBody.scrollTop = pcScroll.get(root + "|" + dir) || 0; // 前に見ていた位置（初めてなら いちばん上）
     } catch (e) { pcMessage(e.message); }
   }
 
