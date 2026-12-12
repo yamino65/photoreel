@@ -330,6 +330,31 @@
     .split-swap svg { transform: rotate(90deg); }
   }
   .sec-badge { font-size: 13px; font-variant-numeric: tabular-nums; opacity: .85; }
+  /* 再生画面の右上のボタン（音の切り替え・設定・閉じる）を横に並べる */
+  .top-btns { display: flex; align-items: center; gap: 8px; }
+  #player:not(.split) #muteBtn { display: none; } /* 音のボタンは動画と並べるときだけ */
+  #player.vm #psetBtn { display: none; } /* 動画モードは書き出した動画を見るので、途中で設定を変えられない */
+  /* 再生中に開く設定（表示秒数・見せ方）。トップ画面の設定をここへ移して使い、閉じたら元に戻す */
+  .pset {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; max-height: 78%;
+    display: flex; flex-direction: column;
+    background: rgba(18,18,20,.94); border-radius: 18px 18px 0 0; box-shadow: 0 -4px 20px rgba(0,0,0,.5);
+    touch-action: pan-y;
+  }
+  .pset[hidden] { display: none; }
+  .pset-head {
+    flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px));
+  }
+  .pset-head h2 { margin: 0; font-size: 16px; }
+  .pset-body {
+    overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 4px max(16px, env(safe-area-inset-right, 0px)) calc(16px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .pset-body h3 { margin: 4px 0 0; font-size: 13px; color: var(--muted); font-weight: 600; }
+  .pset .opt-vmode { display: none; } /* 全画面の方式は、再生を始めるときにしか変えられないので出さない */
+  @media (orientation: landscape) { .pset { left: auto; width: min(460px, 100%); max-height: 100%; border-radius: 18px 0 0 18px; top: 0; } }
   /* 動画モード */
   .vm-video { display: none; }
   #player.vm .vm-video {
@@ -593,6 +618,7 @@
 
   <section aria-labelledby="h-sec">
     <h2 id="h-sec">2. 1枚あたりの表示秒数</h2>
+    <div class="sec-box" id="secBox">
     <div class="chips" id="chips">
       <button type="button" class="chip" data-sec="1">1秒</button>
       <button type="button" class="chip" data-sec="3">3秒</button>
@@ -606,11 +632,12 @@
       <input id="secInput" type="number" inputmode="decimal" min="0.5" max="3600" step="0.5" value="5">
       <span>秒</span>
     </label>
+    </div>
   </section>
 
   <section aria-labelledby="h-opt">
     <h2 id="h-opt">3. 見せ方</h2>
-    <div class="opts">
+    <div class="opts" id="optsBox">
       <div class="opt">
         <label for="orderSel">順番</label>
         <select id="orderSel">
@@ -660,7 +687,7 @@
           <option value="stop">止まる</option>
         </select>
       </div>
-      <div class="opt">
+      <div class="opt opt-vmode">
         <label for="vmodeSel">全画面の方式</label>
         <select id="vmodeSel">
           <option value="normal">ふつう</option>
@@ -724,6 +751,7 @@
       <svg viewBox="0 0 24 24"><path d="M2 5h20v14H2zm2 2v10h5V7zm7 0v10h9V7z"/></svg>
       写真スライドと並べる
     </button>
+    <button class="fs-btn sub" id="pcMuteBtn" type="button" aria-pressed="false"></button>
   </div>
   <button class="icon-btn close-btn" id="pcVideoClose" type="button" aria-label="動画を閉じる">
     <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
@@ -753,9 +781,17 @@
   <div class="hud hud-top">
     <div class="top-row">
       <span class="counter" id="counter">1 / 1</span>
-      <button class="icon-btn close-btn" id="closeBtn" type="button" aria-label="閉じる">
-        <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
-      </button>
+      <div class="top-btns">
+        <!-- 並べた動画の音を消す／出す -->
+        <button class="icon-btn close-btn" id="muteBtn" type="button" aria-pressed="false"></button>
+        <!-- 表示秒数・見せ方の設定を開く -->
+        <button class="icon-btn close-btn" id="psetBtn" type="button" aria-label="表示の設定">
+          <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+        </button>
+        <button class="icon-btn close-btn" id="closeBtn" type="button" aria-label="閉じる">
+          <svg viewBox="0 0 24 24"><path d="M5.3 4 12 10.7 18.7 4 20 5.3 13.3 12 20 18.7 18.7 20 12 13.3 5.3 20 4 18.7 10.7 12 4 5.3z"/></svg>
+        </button>
+      </div>
     </div>
     <!-- 写真の一覧（横一列）。タップでその写真へ飛ぶ -->
     <div class="strip" id="strip" aria-label="写真の一覧"></div>
@@ -782,6 +818,19 @@
       </button>
     </div>
     <span class="sec-badge" id="secBadge"></span>
+  </div>
+  <!-- 再生中の設定（開いたときに、トップ画面の「表示秒数」「見せ方」をここへ移す） -->
+  <div class="pset" id="pset" hidden role="dialog" aria-labelledby="psetTitle">
+    <div class="pset-head">
+      <h2 id="psetTitle">表示の設定</h2>
+      <button id="psetClose" type="button">閉じる</button>
+    </div>
+    <div class="pset-body">
+      <h3>1枚あたりの表示秒数</h3>
+      <div id="psetSec"></div>
+      <h3>見せ方</h3>
+      <div id="psetOpts"></div>
+    </div>
   </div>
   <div class="toast" id="toast" hidden></div>
 </div>
@@ -1035,17 +1084,7 @@
     const idx = items.map((_, i) => i);
     order = orderSel.value === "shuffle" ? shuffle(idx) : idx;
     pos = 0; elapsed = 0; finished = false;
-    player.classList.toggle("fit-cover", fitSel.value === "cover");
-    player.classList.toggle("trans-none", transSel.value === "none");
-    // 写真の上下位置。「PiPの下に収める」のときは、写真を出す範囲を下7割にして、その中のまん中に置く
-    const pipArea = posSel.value === "pip";
-    player.classList.toggle("pip-area", pipArea);
-    player.style.setProperty("--pip-top", PIP_TOP * 100 + "%");
-    player.style.setProperty("--posy", pipArea ? "50%" : posSel.value + "%");
-    // フェードが表示秒数より長いと次の写真が重なり続けるので、表示秒数の9割までに抑える
-    fadeMs = Math.min(parseFloat(fadeSel.value) * 1000, getSec() * 1000 * 0.9);
-    player.style.setProperty("--fade", fadeMs + "ms");
-    secBadge.textContent = `1枚 ${formatSec(getSec())}`;
+    applyLook();
     layers.forEach((l) => { l.classList.remove("on", "kb"); l.removeAttribute("src"); });
     resetZoom(false);
     buildStrip();
@@ -1067,7 +1106,23 @@
     setPlaying(true);
   }
 
+  // 表示サイズ・写真の位置・切り替え・フェード・秒数の表示を、再生画面に当てる（再生中に設定を変えたときも呼ぶ）
+  function applyLook() {
+    player.classList.toggle("fit-cover", fitSel.value === "cover");
+    player.classList.toggle("trans-none", transSel.value === "none");
+    // 写真の上下位置。「PiPの下に収める」のときは、写真を出す範囲を下7割にして、その中のまん中に置く
+    const pipArea = posSel.value === "pip";
+    player.classList.toggle("pip-area", pipArea);
+    player.style.setProperty("--pip-top", PIP_TOP * 100 + "%");
+    player.style.setProperty("--posy", pipArea ? "50%" : posSel.value + "%");
+    // フェードが表示秒数より長いと次の写真が重なり続けるので、表示秒数の9割までに抑える
+    fadeMs = Math.min(parseFloat(fadeSel.value) * 1000, getSec() * 1000 * 0.9);
+    player.style.setProperty("--fade", fadeMs + "ms");
+    secBadge.textContent = `1枚 ${formatSec(getSec())}`;
+  }
+
   function stop() {
+    closePset();
     setPlaying(false);
     stopVideoMode();
     if (splitSrc) {
@@ -1424,6 +1479,72 @@
 
   // ===== 拡大（2本指で広げる・ダブルタップ） =====
   // stage（写真の層）を拡大・移動する。zs＝倍率、zx・zy＝ずらす量（ピクセル）
+  // ===== 再生中の設定（表示秒数・見せ方） =====
+  // トップ画面の部品そのものを設定パネルへ移して使う（同じ部品なので、値も保存もそのまま共通）。閉じたら元の場所へ戻す
+  const pset = $("pset"), secBox = $("secBox"), optsBox = $("optsBox");
+  const secHome = secBox.parentNode, optsHome = optsBox.parentNode;
+  const secAnchor = secBox.nextSibling, optsAnchor = optsBox.nextSibling;
+  function openPset() {
+    $("psetSec").appendChild(secBox);
+    $("psetOpts").appendChild(optsBox);
+    pset.hidden = false;
+    showHud();
+  }
+  function closePset() {
+    if (pset.hidden) return;
+    pset.hidden = true;
+    secHome.insertBefore(secBox, secAnchor);
+    optsHome.insertBefore(optsBox, optsAnchor);
+  }
+  $("psetBtn").addEventListener("click", (e) => { e.stopPropagation(); pset.hidden ? openPset() : closePset(); });
+  $("psetClose").addEventListener("click", closePset);
+  // 再生中に変えたら、すぐ見た目に反映する
+  function onLiveChange() {
+    if (player.hidden) return;
+    applyLook();
+    if (transSel.value !== "kenburns") layers.forEach((l) => l.classList.remove("kb")); // ゆっくりズームをやめたら、今の写真の動きも止める
+  }
+  [transSel, fitSel, posSel, fadeSel].forEach((el) => el.addEventListener("change", onLiveChange));
+  chips.addEventListener("click", onLiveChange);
+  secInput.addEventListener("input", onLiveChange);
+  // 順番を変えたら、今の写真はそのままで、そのあとの並びを変える
+  orderSel.addEventListener("change", () => {
+    if (player.hidden || !order.length) return;
+    const cur = order[pos];
+    if (orderSel.value === "shuffle") { order = [cur, ...shuffle(order.filter((i) => i !== cur))]; pos = 0; }
+    else { order = items.map((_, i) => i); pos = cur; }
+    buildStrip();
+    markStrip(true);
+    counter.textContent = `${pos + 1} / ${order.length}`;
+  });
+
+  // ===== 動画の音（消す／出す）。PCの動画の画面と、写真と並べた動画で共通。選んだほうを覚えておく =====
+  const MUTE_KEY = "photoreel-muted";
+  let videoMuted = false;
+  try { videoMuted = localStorage.getItem(MUTE_KEY) === "1"; } catch (e) {}
+  const ICON_SOUND = '<svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
+  const ICON_MUTED = '<svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4z"/></svg>';
+  function applyMute() {
+    [$("pcVideoEl"), sideVideo].forEach((v) => { if (v.muted !== videoMuted) v.muted = videoMuted; });
+    $("muteBtn").innerHTML = videoMuted ? ICON_MUTED : ICON_SOUND;
+    $("muteBtn").setAttribute("aria-label", videoMuted ? "音を出す" : "音を消す");
+    $("muteBtn").setAttribute("aria-pressed", String(videoMuted));
+    $("pcMuteBtn").innerHTML = (videoMuted ? ICON_MUTED : ICON_SOUND) + (videoMuted ? "音なし" : "音あり");
+    $("pcMuteBtn").setAttribute("aria-pressed", String(videoMuted));
+  }
+  function setVideoMuted(m) {
+    videoMuted = m;
+    try { localStorage.setItem(MUTE_KEY, m ? "1" : "0"); } catch (e) {}
+    applyMute();
+  }
+  $("muteBtn").addEventListener("click", (e) => { e.stopPropagation(); setVideoMuted(!videoMuted); });
+  $("pcMuteBtn").addEventListener("click", () => setVideoMuted(!videoMuted));
+  // 動画そのものの操作ボタンで音を切り替えたときも、こちらの表示と覚えている値を合わせる
+  [$("pcVideoEl"), sideVideo].forEach((v) => v.addEventListener("volumechange", () => {
+    if (v.getAttribute("src") && v.muted !== videoMuted) setVideoMuted(v.muted);
+  }));
+  applyMute();
+
   // ===== 動画と並べる表示の、さかい目と入れ替え =====
   const splitBar = $("splitBar");
   // 覚えている並べ方を画面に当てる（たて・横で写真の広さが違うので、向きが変わったときも呼ぶ）
