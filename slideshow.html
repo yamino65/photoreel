@@ -333,7 +333,14 @@
   /* 再生画面の右上のボタン（音の切り替え・設定・閉じる）を横に並べる */
   .top-btns { display: flex; align-items: center; gap: 8px; }
   #player:not(.split) #muteBtn { display: none; } /* 音のボタンは動画と並べるときだけ */
-  #player.vm #psetBtn { display: none; } /* 動画モードは書き出した動画を見るので、途中で設定を変えられない */
+  #player.vm #psetBtn, #player.vm #addVideoBtn { display: none; }
+  /* 再生中に「動画を並べる」から開いたPCの画面は、再生画面の上に重ねる */
+  .sheet.over { z-index: 55; }
+  .pick-note {
+    flex: none; margin: 0; padding: 8px max(16px, env(safe-area-inset-left, 0px));
+    background: var(--accent); color: var(--accent-ink); font-size: 14px; font-weight: 700;
+  }
+  .pick-note[hidden] { display: none; } /* 動画モードは書き出した動画を見るので、途中で設定を変えられない */
   /* 再生中に開く設定（表示秒数・見せ方）。トップ画面の設定をここへ移して使い、閉じたら元に戻す */
   .pset {
     position: absolute; left: 0; right: 0; bottom: 0; z-index: 20; max-height: 78%;
@@ -758,6 +765,7 @@
   </div>
   <!-- 今いる場所。タップでその階層へ戻る -->
   <nav class="crumbs" id="pcCrumbs" aria-label="今いる場所" hidden></nav>
+  <p class="pick-note" id="pcPickNote" hidden>写真の横に並べる動画をタップしてください</p>
   <div class="sheet-body" id="pcBody"></div>
   <div class="sheet-foot" id="pcFoot" hidden>
     <button id="pcAll" type="button">写真をすべて選ぶ</button>
@@ -823,6 +831,10 @@
       <div class="top-btns">
         <!-- 並べた動画の音を消す／出す -->
         <button class="icon-btn close-btn" id="muteBtn" type="button" aria-pressed="false"></button>
+        <!-- PCの動画を選んで、写真の横に並べる（PCのサーバーから開いたときだけ） -->
+        <button class="icon-btn close-btn" id="addVideoBtn" type="button" aria-label="動画を並べる" hidden>
+          <svg viewBox="0 0 24 24"><path d="M3 5h13v14H3zm2 2v10h9V7zm12 3 4-3v10l-4-3z"/></svg>
+        </button>
         <!-- 表示秒数・見せ方の設定を開く -->
         <button class="icon-btn close-btn" id="psetBtn" type="button" aria-label="表示の設定">
           <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.7 1.7 1l.4 2.6h4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
@@ -901,6 +913,8 @@
   // 写真スライドと並べて再生する動画（ないときは null）と、その再生開始位置（秒）
   const sideVideo = $("sideVideo");
   let splitSrc = null, splitTime = 0;
+  // 並べている動画が PC のどれか（履歴に残すため）: { r: 場所の名前, p: 道のり, hls: 切れ端で再生するか }。分からないときは null
+  let splitVideo = null;
   // 並べ方：写真の広さ（割合。横画面とたて画面で別々に覚える）と、写真と動画を入れ替えたかどうか
   const SPLIT_KEY = "photoreel-split";
   const portraitMq = matchMedia("(orientation: portrait)");
@@ -1134,13 +1148,8 @@
     showHud();
     // 動画と並べるときは、写真の横（たて画面では下。入れ替えたときは反対側）でその動画をくり返し再生する。動画モードは使わない
     player.classList.toggle("split", !!splitSrc);
-    if (splitSrc) {
-      applySplitLayout();
-      sideVideo.src = splitSrc;
-      // 見ていた続きから（動画の長さなどが読み込まれてからでないと位置を変えられない）
-      if (splitTime) { const t = splitTime; sideVideo.addEventListener("loadedmetadata", () => { sideVideo.currentTime = t; }, { once: true }); }
-      sideVideo.play().catch(() => {});
-    } else if (vmodeSel.value === "video") { startVideoMode(); return; }
+    if (splitSrc) enterSplit(splitSrc, splitTime);
+    else if (vmodeSel.value === "video") { startVideoMode(); return; }
     try { player.requestFullscreen?.().catch(() => {}); } catch (e) {}
     show(0);
     setPlaying(true);
@@ -1161,12 +1170,36 @@
     secBadge.textContent = `1枚 ${formatSec(getSec())}`;
   }
 
+  // 写真の横（たて画面では下）に動画を並べて、くり返し再生する。再生中のスライドショーに後から並べるときも使う
+  function enterSplit(src, t) {
+    splitSrc = src; splitTime = t || 0;
+    player.classList.add("split");
+    applySplitLayout();
+    sideVideo.src = src;
+    // 見ていた続きから（動画の長さなどが読み込まれてからでないと位置を変えられない）
+    if (splitTime) { const at = splitTime; sideVideo.addEventListener("loadedmetadata", () => { sideVideo.currentTime = at; }, { once: true }); }
+    playSide();
+  }
+  // 音ありで再生できなかったとき（タップから時間がたって、iPhoneに断られたとき）は、音を消して再生する
+  function playSide() {
+    muteAuto = false;
+    applyMute();
+    sideVideo.play().catch((e) => {
+      if (e.name !== "NotAllowedError" || sideVideo.muted) return;
+      muteAuto = true;
+      applyMute();
+      sideVideo.play().catch(() => {});
+      flash("音を出すには右上のスピーカーを押してください");
+    });
+  }
+
   function stop() {
+    if (splitSrc) updateHistVideoTime(); // 次に履歴から開いたとき、この続きから見られるように
     closePset();
     setPlaying(false);
     stopVideoMode();
     if (splitSrc) {
-      splitSrc = null; splitTime = 0;
+      splitSrc = null; splitTime = 0; splitVideo = null;
       player.classList.remove("split", "swap");
       sideVideo.pause();
       sideVideo.removeAttribute("src");
@@ -1561,14 +1594,17 @@
   // ===== 動画の音（消す／出す）。PCの動画の画面と、写真と並べた動画で共通。選んだほうを覚えておく =====
   const MUTE_KEY = "photoreel-muted";
   let videoMuted = false;
+  let muteAuto = false; // iPhoneに音ありの再生を断られて、並べた動画だけ一時的に音を消しているとき（覚えている設定は変えない）
   try { videoMuted = localStorage.getItem(MUTE_KEY) === "1"; } catch (e) {}
   const ICON_SOUND = '<svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg>';
   const ICON_MUTED = '<svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13.6 3 2.7-2.7-1.4-1.4-2.7 2.7-2.7-2.7-1.4 1.4 2.7 2.7-2.7 2.7 1.4 1.4 2.7-2.7 2.7 2.7 1.4-1.4z"/></svg>';
   function applyMute() {
-    [$("pcVideoEl"), sideVideo].forEach((v) => { if (v.muted !== videoMuted) v.muted = videoMuted; });
-    $("muteBtn").innerHTML = videoMuted ? ICON_MUTED : ICON_SOUND;
-    $("muteBtn").setAttribute("aria-label", videoMuted ? "音を出す" : "音を消す");
-    $("muteBtn").setAttribute("aria-pressed", String(videoMuted));
+    const sideMuted = videoMuted || muteAuto;
+    if ($("pcVideoEl").muted !== videoMuted) $("pcVideoEl").muted = videoMuted;
+    if (sideVideo.muted !== sideMuted) sideVideo.muted = sideMuted;
+    $("muteBtn").innerHTML = sideMuted ? ICON_MUTED : ICON_SOUND;
+    $("muteBtn").setAttribute("aria-label", sideMuted ? "音を出す" : "音を消す");
+    $("muteBtn").setAttribute("aria-pressed", String(sideMuted));
     $("pcMuteBtn").innerHTML = (videoMuted ? ICON_MUTED : ICON_SOUND) + (videoMuted ? "音なし" : "音あり");
     $("pcMuteBtn").setAttribute("aria-pressed", String(videoMuted));
   }
@@ -1577,11 +1613,22 @@
     try { localStorage.setItem(MUTE_KEY, m ? "1" : "0"); } catch (e) {}
     applyMute();
   }
-  $("muteBtn").addEventListener("click", (e) => { e.stopPropagation(); setVideoMuted(!videoMuted); });
+  $("muteBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (muteAuto) { // 一時的に消していた音を出す（このタップで iPhone も音ありを許してくれる）
+      muteAuto = false;
+      applyMute();
+      sideVideo.play().catch(() => {});
+      return;
+    }
+    setVideoMuted(!videoMuted);
+  });
   $("pcMuteBtn").addEventListener("click", () => setVideoMuted(!videoMuted));
   // 動画そのものの操作ボタンで音を切り替えたときも、こちらの表示と覚えている値を合わせる
   [$("pcVideoEl"), sideVideo].forEach((v) => v.addEventListener("volumechange", () => {
-    if (v.getAttribute("src") && v.muted !== videoMuted) setVideoMuted(v.muted);
+    if (!v.getAttribute("src")) return;
+    if (v === sideVideo && muteAuto) { if (!v.muted) { muteAuto = false; applyMute(); } return; }
+    if (v.muted !== videoMuted) setVideoMuted(v.muted);
   }));
   applyMute();
 
@@ -2004,7 +2051,7 @@
           const name = document.createElement("span");
           name.className = "vname"; name.textContent = v.name;
           b.append(pcVideoPoster(root, v.path), name);
-          b.addEventListener("click", () => pcPlay({ ...v, root }));
+          b.addEventListener("click", () => pcPickVideo ? pcAttachVideo({ ...v, root }) : pcPlay({ ...v, root }));
           g.appendChild(b);
         });
         pcBody.appendChild(g);
@@ -2036,7 +2083,7 @@
         });
         pcBody.appendChild(g);
       }
-      if (r.dirs.length || r.images.length) { pcFoot.hidden = false; syncPcFoot(); }
+      if ((r.dirs.length || r.images.length) && !pcPickVideo) { pcFoot.hidden = false; syncPcFoot(); }
       pcBody.scrollTop = pcScroll.get(root + "|" + dir) || 0; // 前に見ていた位置（初めてなら いちばん上）
     } catch (e) { pcMessage(e.message); }
   }
@@ -2141,11 +2188,24 @@
     const sig = JSON.stringify([roots, ps]);
     // 同じ組み合わせが前にもあれば、それを消していちばん上に置き直す
     const h = loadHist().filter((e) => JSON.stringify([e.roots, e.ps]) !== sig);
-    h.unshift({ t: Date.now(), name: histName(items.map((it) => it.pc)), roots, ps });
+    const e = { t: Date.now(), name: histName(items.map((it) => it.pc)), roots, ps };
+    if (splitSrc && splitVideo) e.video = { ...splitVideo, at: splitTime || 0 }; // 並べた動画も一緒に（at: 続きの位置・秒）
+    else if (histPendingVideo) e.video = histPendingVideo; // 履歴から開いて、動画をまだ準備しているとき
+    h.unshift(e);
     saveHist(h.slice(0, HIST_MAX));
     renderHist();
   }
+  // 再生をやめるときに、履歴のいちばん上（今の組み合わせ）の動画の位置を、いま見ていたところに更新する
+  function updateHistVideoTime() {
+    if (!splitVideo) return;
+    const h = loadHist();
+    const e = h[0];
+    if (!e || !e.video || e.video.r !== splitVideo.r || e.video.p !== splitVideo.p) return;
+    e.video.at = Math.floor(sideVideo.currentTime || 0);
+    saveHist(h);
+  }
   let histRootsTried = false;
+  let histPendingVideo = null;
   function renderHist() {
     const h = loadHist();
     histSec.hidden = !PC || !h.length;
@@ -2179,7 +2239,7 @@
       const info = document.createElement("span");
       const d = new Date(e.t);
       info.className = "hist-info";
-      info.textContent = `${e.ps.length}枚・${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+      info.textContent = `${e.ps.length}枚${e.video ? "＋動画" : ""}・${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
       text.append(name, info);
       const go = document.createElement("span");
       go.className = "hist-go"; go.textContent = "▶";
@@ -2210,7 +2270,13 @@
     items = list.map(([ri, p]) => pcItem(idx[ri], p));
     usingSamples = false;
     renderGrid();
+    // 動画とセットのときは、写真の再生を始めてから動画を並べる（大きな動画は準備に少しかかるため）
+    const v = e.video, vroot = v ? pcRoots.findIndex((r) => r.name === v.r) : -1;
+    histPendingVideo = v || null; // 動画を並べ終わる前にやめても、履歴から動画が消えないように
     start();
+    histPendingVideo = null;
+    if (v && vroot >= 0) pcAttachVideo({ root: vroot, path: v.p, hls: v.hls }, v.at);
+    else if (v) flash("動画のある場所が、PCで見つかりませんでした");
   }
 
   // ===== 写真を大きく表示する画面 =====
@@ -2476,8 +2542,10 @@
   // 切れ端を順に取りに行くので、長い動画でも途中で止まりにくい。HLS を再生できないブラウザ（パソコンなど）はそのまま再生
   const canHls = pcVideoEl.canPlayType("application/vnd.apple.mpegurl") !== "";
   let pcPlayId = 0; // 準備を待っている間に別の動画を選んだら、前の準備待ちはやめる
+  let pcCurVideo = null; // PCの動画の画面で再生している動画（「写真スライドと並べる」で履歴に残すため）
   async function pcPlay(v) {
     const my = ++pcPlayId;
+    pcCurVideo = v;
     pcPipMsg.hidden = true;
     pcVideo.hidden = false;
     let src = pcUrl("/video", { root: v.root, p: v.path });
@@ -2516,9 +2584,11 @@
     const src = pcVideoEl.getAttribute("src");
     if (!src) return;
     const t = pcVideoEl.currentTime || 0;
+    const v = pcCurVideo;
     pcStopVideo();
     closePcSheet();
     splitSrc = src; splitTime = t;
+    splitVideo = v && pcRoots[v.root] ? { r: pcRoots[v.root].name, p: v.path, hls: !!v.hls } : null;
     start(); // タップの流れのまま再生を始める（音ありで再生できるように）
   });
   // ホーム画面アプリ（Webアプリ）として起動されているか
@@ -2540,7 +2610,43 @@
   function closePcSheet() {
     pcLazy?.disconnect();
     pcSheet.hidden = true;
-    document.body.style.overflow = "";
+    pcPickVideo = false;
+    pcSheet.classList.remove("over");
+    $("pcPickNote").hidden = true;
+    document.body.style.overflow = player.hidden ? "" : "hidden"; // 再生画面が開いていれば、下の画面はスクロールさせない
+  }
+  // ===== 再生中のスライドショーに、PCの動画を後から並べる =====
+  let pcPickVideo = false; // PCの画面を「並べる動画を選ぶ」ために開いているか
+  $("addVideoBtn").addEventListener("click", (e) => {
+    e.stopPropagation();
+    pcPickVideo = true;
+    pcSheet.classList.add("over");
+    $("pcPickNote").hidden = false;
+    pcSheet.hidden = false;
+    if (pcRoot < 0) pcShowRoots(); else pcOpen(pcRoot, pcDir);
+  });
+  // 動画の場所（URL）を用意する。大きな動画は切れ端に分けてもらうので、準備ができるまで待つ
+  async function pcVideoSrc(v) {
+    if (!(v.hls && canHls)) return pcUrl("/video", { root: v.root, p: v.path });
+    for (let i = 0; ; i++) {
+      const r = await pcApi("/api/hls", { root: v.root, p: v.path });
+      if (r.state === "ready") return pcUrl(r.url);
+      if (r.state === "error" || i > 60) return pcUrl("/video", { root: v.root, p: v.path }); // 切れ端にできなければそのまま
+      await new Promise((ok) => setTimeout(ok, 500));
+    }
+  }
+  async function pcAttachVideo(v, at) {
+    closePcSheet();
+    const info = { r: pcRoots[v.root].name, p: v.path, hls: !!v.hls };
+    let src;
+    if (v.hls && canHls) {
+      flash("動画を準備しています…");
+      try { src = await pcVideoSrc(v); } catch (e) { flash(e.message); return; }
+    } else src = pcUrl("/video", { root: v.root, p: v.path }); // 待たずにすぐ（タップの流れのままなら音ありで再生できる）
+    if (player.hidden) return; // 準備の間に再生をやめた
+    splitVideo = info;
+    enterSplit(src, at || 0);
+    recordHistory(); // 履歴にも動画を足す
   }
   $("pcPickBtn").addEventListener("click", () => {
     pcSheet.hidden = false;
@@ -2803,6 +2909,7 @@
 
   if (PC) {
     renderHist();
+    $("addVideoBtn").hidden = false;
     $("pcPickBtn").hidden = false;
     $("pcPower").hidden = false;
     $("pcSend").hidden = false;
