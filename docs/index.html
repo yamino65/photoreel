@@ -686,7 +686,7 @@
       <span class="hint" id="histCount"></span>
     </div>
     <ul class="hist" id="histList"></ul>
-    <p class="hint" style="margin:0">PCの写真で再生したものが、新しい順に20件まで残ります。スマホに残すのは写真の場所（ファイル名）だけなので、容量はほとんど使いません。</p>
+    <p class="hint" style="margin:0">再生したものが、新しい順に20件まで残ります。iPhoneの写真は、PCの「スマホから送った写真\スライドショーの履歴」に保存してから残します。スマホに残すのは写真の場所（ファイル名）だけなので、容量はほとんど使いません。</p>
   </section>
 
   <!-- スマホの写真をPCに保存（PCのサーバーから開いたときだけ表示） -->
@@ -1103,6 +1103,7 @@
         c.width = size; c.height = size;
         c.getContext("2d").drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
         c.toBlob((b) => resolve(b ? URL.createObjectURL(b) : url), "image/jpeg", 0.7);
+        img.onerror = null; // 手放すときに出る「読み込み失敗」で、サムネイルができる前に null を返さないように
         img.src = ""; // 元画像のデコード結果を手放す
       };
       img.onerror = () => resolve(null); // 読めない形式はスキップ
@@ -1117,7 +1118,7 @@
     if (usingSamples) { revokeAll(); items = []; usingSamples = false; }
 
     // 先に枠だけ並べ、サムネイルは1枚ずつ順番に作る
-    const added = files.map((f) => ({ url: URL.createObjectURL(f), thumb: null, sample: false }));
+    const added = files.map((f) => ({ url: URL.createObjectURL(f), thumb: null, sample: false, file: f }));
     items.push(...added);
     renderGrid();
     for (const it of added) {
@@ -1258,6 +1259,7 @@
 
   function stop() {
     if (splitSrc) updateHistVideoTime(); // 次に履歴から開いたとき、この続きから見られるように
+    if (archiving) archVideo = splitSrc && splitVideo ? { ...splitVideo, at: Math.floor(sideVideo.currentTime || 0) } : null;
     if (phoneVideo && splitSrc === phoneVideo.url) phoneVideo.at = sideVideo.currentTime || 0; // 次の再生はこの続きから
     closePset();
     setPlaying(false);
@@ -2303,19 +2305,22 @@
   // 名前：写真が入っているフォルダの名前。いくつかのフォルダにまたがるときは「09 ほか2フォルダ」
   function histName(list) {
     const dirs = [...new Set(list.map(([r, p]) => r + "/" + (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "")))];
-    const label = (d) => { const t = d.replace(/\/$/, ""); return t.slice(t.lastIndexOf("/") + 1); };
+    // iPhoneの写真を履歴のために保存したフォルダは「iPhoneの写真」と出す
+    const label = (d) => { const t = d.replace(/\/$/, ""), n = t.slice(t.lastIndexOf("/") + 1); return n === ARCH_DIR ? "iPhoneの写真" : n; };
     return dirs.length === 1 ? label(dirs[0]) : `${label(dirs[0])} ほか${dirs.length - 1}フォルダ`;
   }
   // 再生を始めたときに呼ぶ。PCの写真だけで組んだときに残す（スマホの写真は、写真そのものを残さないと再生できないので残さない）
-  function recordHistory() {
-    if (!PC || usingSamples || !items.length || items.some((it) => !it.pc)) return;
+  function recordHistory(videoOverride) {
+    if (!PC || usingSamples || !items.length) return;
+    if (items.some((it) => !it.pc)) { archiveLocal(); return; } // iPhoneの写真があれば、PCに保存し終えてから残す
     const roots = [...new Set(items.map((it) => it.pc[0]))];
     const ps = items.map((it) => [roots.indexOf(it.pc[0]), it.pc[1]]);
     const sig = JSON.stringify([roots, ps]);
     // 同じ組み合わせが前にもあれば、それを消していちばん上に置き直す
     const h = loadHist().filter((e) => JSON.stringify([e.roots, e.ps]) !== sig);
     const e = { t: Date.now(), name: histName(items.map((it) => it.pc)), roots, ps };
-    if (splitSrc && splitVideo) e.video = { ...splitVideo, at: splitTime || 0 }; // 並べた動画も一緒に（at: 続きの位置・秒）
+    if (videoOverride !== undefined) { if (videoOverride) e.video = videoOverride; } // 再生をやめた後に残すとき（並べていた動画）
+    else if (splitSrc && splitVideo) e.video = { ...splitVideo, at: splitTime || 0 }; // 並べた動画も一緒に（at: 続きの位置・秒）
     else if (histPendingVideo) e.video = histPendingVideo; // 履歴から開いて、動画をまだ準備しているとき
     h.unshift(e);
     saveHist(h.slice(0, HIST_MAX));
@@ -2329,6 +2334,47 @@
     if (!e || !e.video || e.video.r !== splitVideo.r || e.video.p !== splitVideo.p) return;
     e.video.at = Math.floor(sideVideo.currentTime || 0);
     saveHist(h);
+  }
+  // ===== iPhoneの写真を、履歴に残すためにPCに保存する =====
+  // 写真そのものをPCの「スマホから送った写真\スライドショーの履歴」に送り、履歴にはPCの写真として残す（スマホの容量は使わない）
+  // 同じ写真を送り直しても、PCは中身が同じものを保存しないので、増えていかない
+  const ARCH_DIR = "スライドショーの履歴";
+  let archiving = false, archVideo = null;
+  async function archiveLocal() {
+    if (archiving) return;
+    archiving = true; archVideo = null;
+    items.forEach((it) => { delete it.archFailed; }); // 前に失敗した写真も、もう一度送ってみる
+    let failed = 0, sent = 0;
+    try {
+      if (!pcRoots.length) pcRoots = await pcApi("/api/roots");
+      const up = pcRoots.find((r) => r.upload);
+      if (!up) throw new Error("保存先が見つかりません");
+      flash("iPhoneの写真をPCに保存して、履歴に残します");
+      // 再生中に写真が増えても、送っていないものがなくなるまで続ける。3枚ずつ同時に送る
+      for (;;) {
+        const todo = items.filter((it) => !it.pc && it.file && !it.archFailed);
+        if (!todo.length) break;
+        let k = 0;
+        const worker = async () => {
+          while (k < todo.length) {
+            const it = todo[k++];
+            try {
+              const r = await sendOne(it.file, ARCH_DIR);
+              if (r.error) throw new Error(r.error);
+              it.pc = [up.name, ARCH_DIR + "/" + r.name];
+              sent++;
+            } catch (e) { it.archFailed = true; failed++; }
+          }
+        };
+        await Promise.all([worker(), worker(), worker()]);
+      }
+    } catch (e) { failed = -1; }
+    archiving = false;
+    if (failed) { flash(failed < 0 ? "PCにつながらず、履歴に残せませんでした" : `${failed}枚をPCに保存できず、履歴に残せませんでした`); return; }
+    if (!sent && items.some((it) => !it.pc)) return;
+    // 再生中ならその時の動画を、やめた後ならやめたときの動画を一緒に残す
+    recordHistory(player.hidden ? archVideo : undefined);
+    flash("履歴に残しました");
   }
   let histRootsTried = false;
   let histPendingVideo = null;
