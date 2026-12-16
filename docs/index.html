@@ -429,6 +429,23 @@
     border-bottom: 1px solid var(--line); scrollbar-width: none; -webkit-overflow-scrolling: touch;
   }
   .crumbs[hidden] { display: none; }
+  /* フォルダの検索欄 */
+  .pc-search {
+    flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 8px max(16px, env(safe-area-inset-right, 0px)) 8px max(16px, env(safe-area-inset-left, 0px));
+    border-bottom: 1px solid var(--line);
+  }
+  .pc-search input {
+    flex: 1; min-width: 0; font: inherit; font-size: 16px; /* 16px未満だと iPhone が画面を勝手に拡大する */
+    color: var(--fg); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px;
+  }
+  .pc-search button { flex: none; padding: 8px 12px; font-size: 14px; }
+  .pc-search button[hidden] { display: none; }
+  /* 検索結果の1行：フォルダ名と、その下にある場所 */
+  .sresult { display: flex; align-items: center; gap: 12px; text-align: left; padding: 8px; width: 100%; }
+  .sresult .stext { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .sresult .sname { font-weight: 700; word-break: break-all; }
+  .sresult .swhere { color: var(--muted); font-size: 12px; word-break: break-all; }
   .crumbs::-webkit-scrollbar { display: none; }
   .crumbs button {
     flex: none; background: none; border: none; color: var(--accent);
@@ -782,6 +799,10 @@
   </div>
   <!-- 今いる場所。タップでその階層へ戻る -->
   <nav class="crumbs" id="pcCrumbs" aria-label="今いる場所" hidden></nav>
+  <div class="pc-search">
+    <input type="search" id="pcSearch" placeholder="フォルダを検索（すべての場所から）" enterkeyhint="search" autocomplete="off" aria-label="フォルダを検索">
+    <button id="pcSearchClear" class="ghost" type="button" hidden>やめる</button>
+  </div>
   <p class="pick-note" id="pcPickNote" hidden>写真の横に並べる動画をタップしてください</p>
   <div class="sheet-body" id="pcBody"></div>
   <div class="sheet-foot" id="pcFoot" hidden>
@@ -1984,6 +2005,66 @@
     return b;
   }
 
+  // ===== フォルダの検索 =====
+  // 文字を入れると、すべての場所からフォルダ名で探す（PCで作った索引から探すので速い）。結果のタップでそのフォルダを開く
+  const pcSearch = $("pcSearch"), pcSearchClear = $("pcSearchClear");
+  let pcSearchTimer = 0, pcSearchId = 0, pcSearchShown = false; // pcSearchShown: 今、検索結果を出しているか
+  pcSearch.addEventListener("input", () => {
+    clearTimeout(pcSearchTimer);
+    const q = pcSearch.value.trim();
+    pcSearchClear.hidden = !pcSearch.value;
+    if (!q) return pcSearchEnd();
+    pcSearchTimer = setTimeout(() => pcSearchRun(q), 300); // 打っている途中で何度も聞かないよう、手が止まってから
+  });
+  pcSearch.addEventListener("keydown", (e) => { if (e.key === "Enter") pcSearch.blur(); }); // 「検索」キーでキーボードを閉じる
+  pcSearchClear.addEventListener("click", () => { pcSearch.value = ""; pcSearchClear.hidden = true; pcSearchEnd(); });
+  // 別の場所へ移るときは、検索の文字と、まだ返ってきていない検索を消す
+  function pcSearchReset() {
+    pcSearchId++;
+    clearTimeout(pcSearchTimer);
+    pcSearchShown = false;
+    if (pcSearch.value) { pcSearch.value = ""; pcSearchClear.hidden = true; }
+  }
+  // 検索をやめて、もとの画面に戻す
+  function pcSearchEnd() {
+    pcSearchId++;
+    if (pcRoot < 0) pcShowRoots(); else pcOpen(pcRoot, pcDir);
+  }
+  async function pcSearchRun(q) {
+    const my = ++pcSearchId;
+    pcSaveScroll(); // 検索をやめたとき、もとの位置に戻れるように
+    pcSearchShown = true;
+    pcFoot.hidden = true;
+    pcMessage("探しています…");
+    let r;
+    try { r = await pcApi("/api/search", { q }); } catch (e) { if (my === pcSearchId) pcMessage(e.message); return; }
+    if (my !== pcSearchId) return; // もっと新しい検索が始まっている
+    if (!pcRoots.length) pcRoots = await pcApi("/api/roots");
+    pcBody.innerHTML = "";
+    if (!r.dirs.length) return pcMessage(`「${q}」という名前のフォルダは見つかりませんでした`);
+    pcBody.appendChild(pcHeading(r.total > r.dirs.length ? `フォルダ ${r.total}件（先頭の${r.dirs.length}件）` : `フォルダ ${r.total}件`));
+    const list = document.createElement("div");
+    list.className = "folders";
+    r.dirs.forEach((d) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "folder sresult";
+      const icon = document.createElement("span");
+      icon.className = "ficon"; icon.setAttribute("aria-hidden", "true");
+      const text = document.createElement("span");
+      text.className = "stext";
+      const name = document.createElement("span");
+      name.className = "sname"; name.textContent = d.name;
+      const where = document.createElement("span");
+      where.className = "swhere"; where.textContent = d.where;
+      text.append(name, where);
+      b.append(icon, text);
+      b.addEventListener("click", () => pcOpen(d.root, d.path));
+      list.appendChild(b);
+    });
+    pcBody.appendChild(list);
+    pcBody.scrollTop = 0;
+  }
+
   // 今いる場所（パンくず）を作る：「場所 › ComfyUI › 2026 › 09」のように並べ、今より上の階層はタップでそこへ戻る
   const pcCrumbs = $("pcCrumbs");
   function pcShowCrumbs(root, dir) {
@@ -2011,11 +2092,12 @@
   }
   // フォルダごとに、どこまで下へスクロールしていたかを覚えておき、戻ったときにその位置から見せる
   const pcScroll = new Map();
-  function pcSaveScroll() { pcScroll.set(pcRoot + "|" + pcDir, pcBody.scrollTop); }
+  function pcSaveScroll() { if (!pcSearchShown) pcScroll.set(pcRoot + "|" + pcDir, pcBody.scrollTop); } // 検索結果の位置は覚えない
 
   // 最初の画面：見られる場所（ComfyUI・ビデオ・Eドライブなど）
   async function pcShowRoots() {
     pcSaveScroll();
+    pcSearchReset();
     pcRoot = -1; pcDir = "";
     pcCrumbs.hidden = true;
     pcTitle.textContent = "PCの写真・動画";
@@ -2035,6 +2117,7 @@
   // フォルダの中身を「フォルダ → 動画 → 写真」の順に並べる。写真はタップで選ぶ／外す、動画はタップで再生
   async function pcOpen(root, dir) {
     pcSaveScroll();
+    pcSearchReset();
     pcRoot = root; pcDir = dir;
     // 見出しは今いるフォルダの名前だけ（上の階層はパンくずに出す）
     pcTitle.textContent = dir ? dir.slice(dir.lastIndexOf("/") + 1) : pcRoots[root].name;

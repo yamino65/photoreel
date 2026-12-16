@@ -33,6 +33,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -507,6 +508,89 @@ def hls_cleanup():
         log(f"切れ端の片付けに失敗: {e!r}")
 
 
+# ===== フォルダの検索 =====
+# 見せる場所の中のフォルダを全部たどって、名前の一覧（索引）を作っておく。
+# 検索のたびに全部をたどると遅いので、索引から探す。索引が1分より古ければ、裏で作り直す（作り直す間は古い索引で答える）
+_dir_index = {"t": 0, "items": [], "building": False}
+_dir_lock = threading.Lock()
+_dir_ready = threading.Event()  # 最初の索引ができたら立つ
+
+
+def norm_text(s):
+    """比べるための形にそろえる：全角・半角、大文字・小文字、カタカナ・ひらがなの違いをなくす"""
+    s = unicodedata.normalize("NFKC", s).casefold()
+    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s)
+
+
+def _build_dir_index():
+    items = []
+    roots = {os.path.normcase(r["path"]) for r in ROOTS}
+    for ri, r in enumerate(ROOTS):
+        stack = [""]
+        while stack:
+            rel = stack.pop()
+            try:
+                with os.scandir(os.path.join(r["path"], rel) if rel else r["path"]) as it:
+                    for e in it:
+                        try:
+                            if skip_name(e.name) or not e.is_dir():
+                                continue
+                            if getattr(e.stat(), "st_file_attributes", 0) & HIDDEN:
+                                continue  # ごみ箱や System Volume Information など
+                        except OSError:
+                            continue
+                        if os.path.normcase(e.path) in roots:
+                            continue  # 別の場所として見せているフォルダ（ピクチャの中のフォトリールなど）は二重に出さない
+                        sub = rel + "/" + e.name if rel else e.name
+                        items.append((ri, sub, norm_text(e.name), norm_text(r["name"] + "/" + sub)))
+                        stack.append(sub)
+            except OSError:
+                continue  # 読む権限のないフォルダは飛ばす
+    return items
+
+
+def _refresh_dir_index():
+    try:
+        items = _build_dir_index()
+        with _dir_lock:
+            _dir_index.update(items=items, t=time.time())
+    except Exception as e:
+        log(f"フォルダの索引を作れませんでした: {e!r}")
+    finally:
+        with _dir_lock:
+            _dir_index["building"] = False
+        _dir_ready.set()
+
+
+def refresh_dir_index(max_age=60):
+    """索引が max_age 秒より古ければ、裏で作り直しを始める"""
+    with _dir_lock:
+        if _dir_index["building"] or time.time() - _dir_index["t"] < max_age:
+            return
+        _dir_index["building"] = True
+    threading.Thread(target=_refresh_dir_index, daemon=True).start()
+
+
+def search_dirs(q, limit=100):
+    """名前に q の言葉がすべて入っているフォルダ（場所の名前や上のフォルダの名前に入っていてもよい）。
+    フォルダ自身の名前に入っているものを先に、その中では浅い（道のりが短い）ものを先に並べる"""
+    words = norm_text(q).split()
+    if not words:
+        return []
+    refresh_dir_index()
+    _dir_ready.wait(30)  # 最初の1回だけ、索引ができるのを待つ
+    with _dir_lock:
+        items = _dir_index["items"]
+    hits = [x for x in items if all(w in x[3] for w in words)]
+    hits.sort(key=lambda x: (not all(w in x[2] for w in words), x[1].count("/"), len(x[1])))
+    out = []
+    for ri, sub, _, _ in hits[:limit]:
+        parts = sub.split("/")
+        out.append({"root": ri, "path": sub, "name": parts[-1],
+                    "where": " › ".join([ROOTS[ri]["name"]] + parts[:-1])})  # どこにあるか（例: ComfyUI › 2026）
+    return {"dirs": out, "total": len(hits)}
+
+
 def page_bytes(name):
     """フォトリールのページ。PCから配る印を付け、ホーム画面に追加したとき鍵付きのURLで開くよう manifest を外す"""
     with open(os.path.join(DOCS, name), encoding="utf-8") as f:
@@ -624,6 +708,8 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/list":
                 r = list_dir(arg("root", "0"), arg("dir"))
                 return self.send_json(r) if r is not None else self.send_json({"error": "フォルダがありません"}, 404)
+            if u.path == "/api/search":
+                return self.send_json(search_dirs(arg("q")) or {"dirs": [], "total": 0})
             if u.path == "/api/peek":
                 r = peek_dir(arg("root", "0"), arg("dir"))
                 return self.send_json(r) if r is not None else self.send_json({"error": "フォルダがありません"}, 404)
@@ -784,6 +870,7 @@ def main():
     places = "、".join(f"{r['name']}={r['path']}" for r in ROOTS)
     log(f"起動 {url}  見せる場所: {places}" + ("  （電源オフは試しモード）" if DRY_RUN else ""))
     print("iPhoneのSafariでこのURLを開いてください:\n  " + url, flush=True)
+    refresh_dir_index()  # フォルダの検索に使う索引を、先に作っておく
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 
