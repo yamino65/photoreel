@@ -340,6 +340,13 @@
     flex: none; margin: 0; padding: 8px max(16px, env(safe-area-inset-left, 0px));
     background: var(--accent); color: var(--accent-ink); font-size: 14px; font-weight: 700;
   }
+  .pick-note .pv-pick { position: relative; display: inline-block; margin-left: 8px; padding: 3px 10px; border-radius: 999px; background: var(--accent-ink); color: var(--accent); font-size: 13px; }
+  .pick-note .pv-pick input { position: absolute; inset: 0; opacity: 0; width: 100%; }
+  .btn.pv-btn { position: relative; }
+  .btn.pv-btn input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+  .pv-row { display: flex; align-items: center; gap: 10px; }
+  .pv-row[hidden] { display: none; }
+  .pv-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
   .pick-note[hidden] { display: none; } /* 動画モードは書き出した動画を見るので、途中で設定を変えられない */
   /* 再生中に開く設定（表示秒数・見せ方）。トップ画面の設定をここへ移して使い、閉じたら元に戻す */
   .pset {
@@ -639,6 +646,22 @@
     <div id="grid" class="grid" aria-live="polite"></div>
   </section>
 
+  <!-- 写真の横に並べるiPhoneのビデオ（なくてもよい） -->
+  <section aria-labelledby="h-pv">
+    <h2 id="h-pv">写真の横に並べるビデオ（なくてもOK）</h2>
+    <div class="pick-row">
+      <label class="btn pc-pick pv-btn">
+        <span id="pvLabel">＋ iPhoneのビデオを選ぶ</span>
+        <input id="pvInput" type="file" accept="video/*">
+      </label>
+    </div>
+    <div class="pv-row" id="pvRow" hidden>
+      <span class="pv-name" id="pvName"></span>
+      <button id="pvClear" class="ghost" type="button">外す</button>
+    </div>
+    <p class="hint" style="margin:0">選ぶと、写真の横（たて画面では下）でビデオをくり返し流しながらスライドショーします。再生中も右上のビデオのボタンで選び直せます。</p>
+  </section>
+
   <!-- 履歴：前に再生したPCの写真の組み合わせ（PCのサーバーから開いたときだけ表示） -->
   <section aria-labelledby="h-hist" id="histSec" hidden>
     <div class="label-row">
@@ -786,7 +809,7 @@
     <input type="search" id="pcSearch" placeholder="フォルダを検索（すべての場所から）" enterkeyhint="search" autocomplete="off" aria-label="フォルダを検索">
     <button id="pcSearchClear" class="ghost" type="button" hidden>やめる</button>
   </div>
-  <p class="pick-note" id="pcPickNote" hidden>写真の横に並べる動画をタップしてください</p>
+  <p class="pick-note" id="pcPickNote" hidden>写真の横に並べる動画をタップしてください<label class="pv-pick">iPhoneのビデオから選ぶ<input id="pvInput2" type="file" accept="video/*"></label></p>
   <div class="sheet-body" id="pcBody"></div>
   <div class="sheet-foot" id="pcFoot" hidden>
     <button id="pcAll" type="button">写真をすべて選ぶ</button>
@@ -852,8 +875,8 @@
       <div class="top-btns">
         <!-- 並べた動画の音を消す／出す -->
         <button class="icon-btn close-btn" id="muteBtn" type="button" aria-pressed="false"></button>
-        <!-- PCの動画を選んで、写真の横に並べる（PCのサーバーから開いたときだけ） -->
-        <button class="icon-btn close-btn" id="addVideoBtn" type="button" aria-label="動画を並べる" hidden>
+        <!-- 動画を選んで、写真の横に並べる（PCのサーバーから開いたときはPCの動画からも選べる） -->
+        <button class="icon-btn close-btn" id="addVideoBtn" type="button" aria-label="動画を並べる">
           <svg viewBox="0 0 24 24"><path d="M3 5h13v14H3zm2 2v10h9V7zm12 3 4-3v10l-4-3z"/></svg>
         </button>
         <!-- 表示秒数・見せ方の設定を開く -->
@@ -1168,6 +1191,8 @@
     // パソコンでは本物の全画面にする（iPhoneは非対応なので失敗しても無視）
     showHud();
     // 動画と並べるときは、写真の横（たて画面では下。入れ替えたときは反対側）でその動画をくり返し再生する。動画モードは使わない
+    // PCの動画を並べる指定がなければ、トップ画面で選んであるiPhoneのビデオを並べる（履歴の動画を準備中のときは除く）
+    if (!splitSrc && phoneVideo && !histPendingVideo) { splitSrc = phoneVideo.url; splitTime = phoneVideo.at; splitVideo = null; }
     player.classList.toggle("split", !!splitSrc);
     if (splitSrc) enterSplit(splitSrc, splitTime);
     else if (vmodeSel.value === "video") { startVideoMode(); return; }
@@ -1216,6 +1241,7 @@
 
   function stop() {
     if (splitSrc) updateHistVideoTime(); // 次に履歴から開いたとき、この続きから見られるように
+    if (phoneVideo && splitSrc === phoneVideo.url) phoneVideo.at = sideVideo.currentTime || 0; // 次の再生はこの続きから
     closePset();
     setPlaying(false);
     stopVideoMode();
@@ -2702,6 +2728,7 @@
   let pcPickVideo = false; // PCの画面を「並べる動画を選ぶ」ために開いているか
   $("addVideoBtn").addEventListener("click", (e) => {
     e.stopPropagation();
+    if (!PC) { $("pvInput").click(); return; } // PCにつないでいないときは、iPhoneのビデオだけ
     pcPickVideo = true;
     pcSheet.classList.add("over");
     $("pcPickNote").hidden = false;
@@ -2731,6 +2758,38 @@
     enterSplit(src, at || 0);
     recordHistory(); // 履歴にも動画を足す
   }
+  // ===== iPhoneのビデオを写真の横に並べる =====
+  // ビデオはスマホの中のものをそのまま指す（コピーしないので容量は増えない）。ページを閉じると選び直しになる
+  let phoneVideo = null; // { url, name, at: 続きの位置・秒 }
+  function showPhoneVideo() {
+    $("pvRow").hidden = !phoneVideo;
+    $("pvName").textContent = phoneVideo ? "🎬 " + phoneVideo.name : "";
+    $("pvLabel").textContent = phoneVideo ? "＋ 別のビデオに変える" : "＋ iPhoneのビデオを選ぶ";
+  }
+  function onPhoneVideo(input) {
+    const f = input.files && input.files[0];
+    input.value = ""; // 同じビデオをもう一度選んでも反応するように
+    if (!f) return;
+    const old = phoneVideo;
+    phoneVideo = { url: URL.createObjectURL(f), name: f.name, at: 0 };
+    showPhoneVideo();
+    if (!player.hidden) {
+      // 再生中に選んだときは、写真はそのままで、横のビデオだけ入れ替える
+      if (!pcSheet.hidden) closePcSheet();
+      if (splitSrc) updateHistVideoTime();
+      splitVideo = null;
+      enterSplit(phoneVideo.url, 0);
+    }
+    if (old) URL.revokeObjectURL(old.url); // 前のビデオを手放す
+  }
+  $("pvInput").addEventListener("change", (e) => onPhoneVideo(e.target));
+  $("pvInput2").addEventListener("change", (e) => onPhoneVideo(e.target));
+  $("pvClear").addEventListener("click", () => {
+    if (phoneVideo) URL.revokeObjectURL(phoneVideo.url);
+    phoneVideo = null;
+    showPhoneVideo();
+  });
+
   $("pcPickBtn").addEventListener("click", () => {
     pcSheet.hidden = false;
     document.body.style.overflow = "hidden";
@@ -2992,7 +3051,6 @@
 
   if (PC) {
     renderHist();
-    $("addVideoBtn").hidden = false;
     $("pcPickBtn").hidden = false;
     $("pcPower").hidden = false;
     $("pcSend").hidden = false;
