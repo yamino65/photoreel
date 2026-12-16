@@ -726,6 +726,7 @@
         <label for="orderSel">順番</label>
         <select id="orderSel">
           <option value="pick">選んだ順</option>
+          <option value="name">名前順</option>
           <option value="shuffle">シャッフル</option>
         </select>
       </div>
@@ -1167,6 +1168,18 @@
   let wakeLock = null, finished = false;
   let fadeMs = 2000;        // 今回の再生で使うフェードの長さ（ミリ秒）
 
+  // 名前順の並び。エクスプローラーと同じく、数字は数の大きさで比べる（「IMG_2」が「IMG_10」より前）
+  // PCの写真はフォルダも含めた場所で比べるので、いくつかのフォルダを混ぜたときはフォルダごとにまとまる
+  const nameCollator = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
+  const itemName = (it) => it.pc ? it.pc[0] + "/" + it.pc[1] : it.file ? it.file.name : "";
+  function nameOrder() {
+    return items.map((_, i) => i).sort((a, b) => nameCollator.compare(itemName(items[a]), itemName(items[b])) || a - b);
+  }
+  function makeOrder() {
+    const idx = items.map((_, i) => i);
+    return orderSel.value === "shuffle" ? shuffle(idx) : orderSel.value === "name" ? nameOrder() : idx;
+  }
+
   function shuffle(arr) {
     const a = arr.slice();
     for (let i = a.length - 1; i > 0; i--) {
@@ -1180,8 +1193,7 @@
     if (!items.length) return;
     saveSettings();
     recordHistory();
-    const idx = items.map((_, i) => i);
-    order = orderSel.value === "shuffle" ? shuffle(idx) : idx;
+    order = makeOrder();
     pos = 0; elapsed = 0; finished = false;
     applyLook();
     layers.forEach((l) => { l.classList.remove("on", "kb"); l.removeAttribute("src"); });
@@ -1634,7 +1646,7 @@
     if (player.hidden || !order.length) return;
     const cur = order[pos];
     if (orderSel.value === "shuffle") { order = [cur, ...shuffle(order.filter((i) => i !== cur))]; pos = 0; }
-    else { order = items.map((_, i) => i); pos = cur; }
+    else { order = makeOrder(); pos = order.indexOf(cur); }
     buildStrip();
     markStrip(true);
     counter.textContent = `${pos + 1} / ${order.length}`;
