@@ -486,6 +486,7 @@
   }
   .album .cover .ficon { transform: scale(1.6); opacity: .5; }
   .album .aname { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .album .awhere { font-size: 11px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; word-break: break-all; }
   .album .acount { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 1.2em; }
   .folder .fcount { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
   /* フォルダごと選ぶ丸いボタン（アルバム表示は表紙の右上、リスト表示は右端） */
@@ -1926,6 +1927,7 @@
     return segToggle([["album", "アルバム"], ["list", "リスト"]], pcView, (v) => {
       pcView = v;
       try { localStorage.setItem(PCVIEW_KEY, v); } catch (e) {}
+      if (pcSearchShown) return pcSearchRun(pcSearch.value.trim()); // 検索結果を見ているときは、検索結果を描き直す
       pcRoot === -1 ? pcShowRoots() : pcOpen(pcRoot, pcDir); // 今の画面を描き直す
     });
   }
@@ -2081,6 +2083,7 @@
     pcSaveScroll(); // 検索をやめたとき、もとの位置に戻れるように
     pcSearchShown = true;
     pcFoot.hidden = true;
+    pcLazy?.disconnect(); // 前の画面の表紙を読みに行かない
     pcMessage("探しています…");
     let r;
     try { r = await pcApi("/api/search", { q }); } catch (e) { if (my === pcSearchId) pcMessage(e.message); return; }
@@ -2088,10 +2091,21 @@
     if (!pcRoots.length) pcRoots = await pcApi("/api/roots");
     pcBody.innerHTML = "";
     if (!r.dirs.length) return pcMessage(`「${q}」という名前のフォルダは見つかりませんでした`);
-    pcBody.appendChild(pcHeading(r.total > r.dirs.length ? `フォルダ ${r.total}件（先頭の${r.dirs.length}件）` : `フォルダ ${r.total}件`));
+    const head = document.createElement("div");
+    head.className = "pc-head-row";
+    head.append(pcHeading(r.total > r.dirs.length ? `フォルダ ${r.total}件（先頭の${r.dirs.length}件）` : `フォルダ ${r.total}件`), pcViewToggle());
+    pcBody.appendChild(head);
     const list = document.createElement("div");
-    list.className = "folders";
+    list.className = pcView === "album" ? "albums" : "folders";
     r.dirs.forEach((d) => {
+      if (pcView === "album") {
+        // アルバム：表紙の写真・フォルダ名・ある場所・中身の数
+        const a = pcAlbumButton(d.name, d.root, d.path, "", () => pcOpen(d.root, d.path));
+        const where = document.createElement("span");
+        where.className = "awhere"; where.textContent = d.where;
+        a.querySelector(".aname").after(where);
+        return list.appendChild(a);
+      }
       const b = document.createElement("button");
       b.type = "button"; b.className = "folder sresult";
       const icon = document.createElement("span");
