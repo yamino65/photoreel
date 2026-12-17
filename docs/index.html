@@ -517,6 +517,9 @@
   .fsel[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
   .fsel-wrap:has(.fsel[aria-pressed="true"]) .cover { outline: 3px solid var(--accent); outline-offset: -3px; }
   .pc-heading { font-size: 14px; color: var(--muted); margin: 18px 0 8px; font-weight: 700; }
+  /* 見出しと、その右の切り替え（日付順／名前順）を1行に */
+  .pc-head-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 18px 0 8px; }
+  .pc-head-row .pc-heading, .pc-head-row .view-toggle { margin: 0; }
   .pc-grid .thumb { padding: 0; border: 2px solid transparent; }
   .vthumb video, .vthumb img { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; pointer-events: none; }
   .vthumb .vname {
@@ -1923,22 +1926,42 @@
   const PCVIEW_KEY = "photoreel-pcview";
   let pcView = "album";
   try { pcView = localStorage.getItem(PCVIEW_KEY) || "album"; } catch (e) {}
-  function pcViewToggle() {
+  // 2つから1つを選ぶ切り替えボタン（[値, 表示名] の並び・今の値・選んだときの処理）
+  function segToggle(opts, cur, onPick) {
     const wrap = document.createElement("div");
     wrap.className = "view-toggle";
-    [["album", "アルバム"], ["list", "リスト"]].forEach(([v, label]) => {
+    opts.forEach(([v, label]) => {
       const b = document.createElement("button");
       b.type = "button"; b.textContent = label;
-      b.setAttribute("aria-pressed", String(pcView === v));
-      b.addEventListener("click", () => {
-        if (pcView === v) return;
-        pcView = v;
-        try { localStorage.setItem(PCVIEW_KEY, v); } catch (e) {}
-        pcRoot === -1 ? pcShowRoots() : pcOpen(pcRoot, pcDir); // 今の画面を描き直す
-      });
+      b.setAttribute("aria-pressed", String(cur === v));
+      b.addEventListener("click", () => { if (cur !== v) onPick(v); });
       wrap.appendChild(b);
     });
     return wrap;
+  }
+  function pcViewToggle() {
+    return segToggle([["album", "アルバム"], ["list", "リスト"]], pcView, (v) => {
+      pcView = v;
+      try { localStorage.setItem(PCVIEW_KEY, v); } catch (e) {}
+      pcRoot === -1 ? pcShowRoots() : pcOpen(pcRoot, pcDir); // 今の画面を描き直す
+    });
+  }
+  // フォルダの中の写真の並び：日付順（エクスプローラーの「日付」の古い順。PCが並べてくる順）か名前順
+  const PCSORT_KEY = "photoreel-pcsort";
+  let pcSort = "date";
+  try { pcSort = localStorage.getItem(PCSORT_KEY) || "date"; } catch (e) {}
+  const baseName = (p) => p.slice(p.lastIndexOf("/") + 1);
+  function pcSortImages(list) {
+    if (pcSort !== "name") return list;
+    return list.slice().sort((a, b) => nameCollator.compare(baseName(a.path), baseName(b.path)));
+  }
+  function pcSortToggle() {
+    return segToggle([["date", "日付順"], ["name", "名前順"]], pcSort, (v) => {
+      pcSort = v;
+      try { localStorage.setItem(PCSORT_KEY, v); } catch (e) {}
+      pcSaveScroll();
+      pcOpen(pcRoot, pcDir, true); // 並べ直す（選んだ写真・フォルダはそのまま）
+    });
   }
 
   // 写真・動画・フォルダの数を「写真 12・動画 3」のように短く書く
@@ -2155,7 +2178,7 @@
   }
 
   // フォルダの中身を「フォルダ → 動画 → 写真」の順に並べる。写真はタップで選ぶ／外す、動画はタップで再生
-  async function pcOpen(root, dir) {
+  async function pcOpen(root, dir, keep) {
     pcSaveScroll();
     pcSearchReset();
     pcRoot = root; pcDir = dir;
@@ -2163,7 +2186,8 @@
     pcTitle.textContent = dir ? dir.slice(dir.lastIndexOf("/") + 1) : pcRoots[root].name;
     pcShowCrumbs(root, dir);
     pcBack.hidden = false; pcFoot.hidden = true;
-    pcImages = []; pcSelected = new Set(); pcDirs = []; pcDirSel = new Set();
+    pcImages = []; pcDirs = [];
+    if (!keep) { pcSelected = new Set(); pcDirSel = new Set(); } // 並べ直すだけのときは、選んだものを残す
     pcLazy?.disconnect();
     pcMessage("読み込んでいます…");
     try {
@@ -2198,8 +2222,11 @@
       }
 
       if (r.images.length) {
-        pcImages = r.images.map((im) => ({ ...im, root }));
-        pcBody.appendChild(pcHeading(`写真 ${r.images.length}枚`));
+        pcImages = pcSortImages(r.images).map((im) => ({ ...im, root }));
+        const head = document.createElement("div");
+        head.className = "pc-head-row";
+        head.append(pcHeading(`写真 ${r.images.length}枚`), pcSortToggle());
+        pcBody.appendChild(head);
         const g = document.createElement("div");
         g.className = "grid pc-grid";
         // 1枚分：写真のタップで大きく表示、右上の丸のタップで選ぶ／外す
@@ -2218,7 +2245,7 @@
           sel.setAttribute("aria-label", `写真 ${i + 1} を選ぶ`);
           sel.addEventListener("click", () => pcToggle(i));
           w.append(open, sel);
-          setPick(w, false);
+          setPick(w, pcSelected.has(im.path));
           g.appendChild(w);
         });
         pcBody.appendChild(g);
@@ -2269,7 +2296,7 @@
     }
     syncPcFoot();
   });
-  // 選んだフォルダの写真（フォルダの並び順・その中は日付順）→ 選んだ写真 の順で追加する。
+  // 選んだフォルダの写真（フォルダの並び順・その中は画面と同じ日付順か名前順）→ 選んだ写真 の順で追加する。
   // 表示用はPCで縮小したもの（長い辺2048px）を使う
   pcAdd.addEventListener("click", async () => {
     const root = pcRoot, picked = [];
@@ -2279,7 +2306,7 @@
       try {
         for (const dir of pcDirs.filter((x) => pcDirSel.has(x))) {
           const r = await pcApi("/api/list", { root, dir });
-          r.images.forEach((im) => picked.push({ ...im, root }));
+          pcSortImages(r.images).forEach((im) => picked.push({ ...im, root })); // フォルダの中も、画面と同じ並びで
         }
       } catch (e) { alert(e.message); syncPcFoot(); return; }
     }
