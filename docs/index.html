@@ -461,7 +461,8 @@
   .crumbs .sep { flex: none; color: var(--muted); font-size: 13px; }
   .crumbs .cur { flex: none; padding: 8px 6px; font-size: 14px; font-weight: 700; }
   .sheet-body {
-    flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    flex: 1; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch;
+    touch-action: pan-y; /* 横のスワイプは「戻る」に使う */
     padding: 12px max(16px, env(safe-area-inset-right, 0px)) 16px max(16px, env(safe-area-inset-left, 0px));
   }
   .sheet-foot { padding-top: 10px; padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
@@ -2912,6 +2913,54 @@
     if (pcRoot < 0) pcShowRoots(); else pcOpen(pcRoot, pcDir); // 前に開いていたフォルダがあれば、そこから続ける
   });
   // 1つ上のフォルダへ。いちばん上なら最初の画面へ
+  // ===== 右へスワイプして戻る（iPhoneの「戻る」と同じ動き）=====
+  // 指に合わせて画面が右へずれ、十分動かして離すと1つ上のフォルダへ（検索結果なら検索をやめる）。途中でやめれば元に戻る
+  (() => {
+    let x0 = 0, y0 = 0, dx = 0, lastX = 0, lastT = 0, vx = 0, mode = ""; // mode: ""=まだ決めていない / "h"=横（戻る）/ "v"=縦（ふつうのスクロール）
+    const canBack = () => pcSearchShown || !pcBack.hidden;
+    const slide = (x, ms) => {
+      pcBody.style.transition = ms ? `transform ${ms}ms ease-out, opacity ${ms}ms ease-out` : "none";
+      pcBody.style.transform = x ? `translateX(${x}px)` : "";
+      pcBody.style.opacity = x > 0 ? String(1 - Math.min(x / pcBody.clientWidth, 1) * 0.5) : "";
+    };
+    pcBody.addEventListener("touchstart", (e) => {
+      mode = "";
+      if (e.touches.length !== 1 || !canBack()) { mode = "v"; return; }
+      x0 = lastX = e.touches[0].clientX; y0 = e.touches[0].clientY; lastT = e.timeStamp; dx = 0; vx = 0;
+    }, { passive: true });
+    pcBody.addEventListener("touchmove", (e) => {
+      if (mode === "v") return;
+      const x = e.touches[0].clientX - x0, y = e.touches[0].clientY - y0;
+      if (!mode) {
+        if (Math.abs(x) < 10 && Math.abs(y) < 10) return; // まだどちらとも言えない
+        mode = x > 0 && Math.abs(x) > Math.abs(y) * 1.5 ? "h" : "v"; // 右向きで、縦より十分横なら「戻る」
+        if (mode === "v") return;
+      }
+      e.preventDefault(); // 横に動かしている間は、縦にスクロールさせない
+      // 離す直前の指の速さ（px/ミリ秒）。さっと払ったかどうかを、平均ではなく最後の動きで決める
+      const now = e.timeStamp, cx = e.touches[0].clientX; // 指が動いた時刻（処理が遅れても、実際の速さで測れる）
+      if (now > lastT) { vx = (cx - lastX) / (now - lastT); lastX = cx; lastT = now; }
+      dx = Math.max(0, x);
+      slide(dx, 0);
+    }, { passive: false });
+    const end = (e) => {
+      if (mode !== "h") { mode = ""; return; }
+      mode = "";
+      const w = pcBody.clientWidth, fast = dx > 40 && vx > 0.5 && e.timeStamp - lastT < 100; // 右へ 0.5px/ms 以上で払って、すぐ離したとき
+      if (dx < w * 0.3 && !fast) { slide(0, 200); return; } // 動かし足りない：元に戻す
+      slide(w, 150); // 右へ送り出してから戻る
+      setTimeout(() => {
+        if (pcSearchShown) pcSearchClear.click(); else pcBack.click();
+        // 上のフォルダを左から少しすべり込ませる
+        pcBody.style.transition = "none";
+        pcBody.style.transform = "translateX(-30px)"; pcBody.style.opacity = "0.5";
+        requestAnimationFrame(() => requestAnimationFrame(() => slide(0, 180)));
+      }, 150);
+    };
+    pcBody.addEventListener("touchend", end);
+    pcBody.addEventListener("touchcancel", () => { if (mode === "h") slide(0, 200); mode = ""; });
+  })();
+
   pcBack.addEventListener("click", () => {
     if (pcRoot < 0) return;
     if (!pcDir) pcShowRoots();
